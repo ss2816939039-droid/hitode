@@ -1,0 +1,3250 @@
+//! A program on the Wine userland (issue #58). The player keeps its execution
+//! owner between games; the CLI selects it with `--wine DIST`.
+//! Headless, it runs on this thread; with a window, it is the
+//! execution worker behind the same UI as the built-in stack. Either way the
+//! guest's windows reach the host natively: dialogs, the menu bar, IME text,
+//! focus, activation, minimizing and closing, and the control channel.
+use std::collections::{HashMap, VecDeque};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use adv_runtime::wine::session::{Config, Host as WineHost, Session, SessionOptions, Stop};
+use adv_runtime::{DebugTarget, DialogEvent, DialogSet, Engine};
+use adv_sync::WakeEvent;
+use adv_sync::background::LocalSender;
+use adv_sync::input::KeyState;
+
+use super::{
+    Finished, Options, RunError, control, frontend, json, record::Recorder, save_frame, window,
+    window_json,
+};
+
+/// How long the guest runs between looks at the host's events.
+const SLICE: Duration = Duration::from_millis(20);
+/// How long a closed window waits for the guest to exit by itself.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How often a headless run presses one dialog's default button.
+const AUTO_CLICKS: u32 = 3;
+
+/// Minimum settling time after `WM_MOUSEMOVE` or a mouse press is injected into
+/// Wine before a dependent press or release runs, covering one 60 Hz logic tick
+/// even when rendering runs faster than 60 FPS.
+const INPUT_SETTLE_MIN: Duration = Duration::from_millis(16);
+/// Hard cap for settling when a guest spins without presenting or going idle.
+const INPUT_SETTLE_MAX: Duration = Duration::from_millis(80);
+/// Short slice while waiting for `ProcessEvents` to drain a barrier input so
+/// transitions into settling notice injection promptly without adding a full
+/// 20 ms slice of latency.
+const INPUT_INJECT_SLICE: Duration = Duration::from_millis(4);
+/// Safety valve if a guest completely stops pumping Win32 messages.
+const INPUT_INJECT_CAP: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerTarget {
+    Frame,
+    Window(u32),
+}
+
+impl PointerTarget {
+    fn as_runtime(self) -> adv_runtime::Pointer {
+        match self {
+            Self::Frame => adv_runtime::Pointer::Frame,
+            Self::Window(window) => adv_runtime::Pointer::Window(window),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SequencedInput {
+    target: PointerTarget,
+    message: u32,
+    wparam: u32,
+    lparam: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarrierKind {
+    /// A position-changing `WM_MOUSEMOVE` with no buttons held was queued;
+    /// hold any subsequent mouse press until the guest has observed the new
+    /// cursor position (prevents zero-hover double-triggering on direct taps).
+    Hover,
+    /// A mouse press was queued; hold a subsequent mouse release until the
+    /// press has been injected and settled so stalls never collapse clicks to 0 ms.
+    Press,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarrierPhase {
+    AwaitingInject {
+        since: Instant,
+    },
+    Settling {
+        since: Instant,
+        frame_before: u64,
+        idle_before: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Barrier {
+    kind: BarrierKind,
+    phase: BarrierPhase,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GuestProgress {
+    now: Instant,
+    move_pending: bool,
+    button_pending: bool,
+    presented_frames: u64,
+    idle_waits: u64,
+}
+
+/// Execution-side FIFO sequencer that prevents same-batch `WM_MOUSEMOVE` +
+/// `WM_LBUTTONDOWN` (or `Press` + `Release`) coalescing inside Wine's
+/// `ProcessEvents` while keeping trackpad, desktop, same-spot double-taps, and
+/// continuous mouse motion at zero added latency.
+#[derive(Default)]
+struct InputSequencer {
+    pending: VecDeque<SequencedInput>,
+    last_cursor: Option<(PointerTarget, u32)>,
+    barrier: Option<Barrier>,
+}
+
+impl InputSequencer {
+    fn is_mouse_move(message: u32) -> bool {
+        message == 0x200
+    }
+
+    fn is_mouse_press(message: u32) -> bool {
+        matches!(message, 0x201 | 0x203 | 0x204 | 0x206 | 0x207 | 0x209)
+    }
+
+    fn is_mouse_release(message: u32) -> bool {
+        matches!(message, 0x202 | 0x205 | 0x208)
+    }
+
+    fn blocked_by(barrier: BarrierKind, message: u32) -> bool {
+        match barrier {
+            BarrierKind::Hover => Self::is_mouse_press(message),
+            BarrierKind::Press => Self::is_mouse_release(message),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.last_cursor = None;
+        self.barrier = None;
+    }
+
+    /// Maximum time the execution loop should run before checking this
+    /// sequencer again while inputs are waiting behind a barrier.
+    fn next_wait(&self, now: Instant) -> Option<Duration> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let barrier = self.barrier?;
+        Some(match barrier.phase {
+            BarrierPhase::AwaitingInject { since } => {
+                let remaining =
+                    INPUT_INJECT_CAP.saturating_sub(now.saturating_duration_since(since));
+                remaining.min(INPUT_INJECT_SLICE)
+            }
+            BarrierPhase::Settling { since, .. } => {
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed < INPUT_SETTLE_MIN {
+                    INPUT_SETTLE_MIN - elapsed
+                } else {
+                    INPUT_SETTLE_MAX
+                        .saturating_sub(elapsed)
+                        .min(INPUT_SETTLE_MIN)
+                }
+            }
+        })
+    }
+
+    fn push<E>(
+        &mut self,
+        input: SequencedInput,
+        now: Instant,
+        mut dispatch: impl FnMut(SequencedInput) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        if !self.pending.is_empty() {
+            self.pending.push_back(input);
+            return Ok(());
+        }
+        if let Some(barrier) = self.barrier
+            && Self::blocked_by(barrier.kind, input.message)
+        {
+            self.pending.push_back(input);
+            return Ok(());
+        }
+        let queued = dispatch(input)?;
+        self.after_dispatch(input, queued, now);
+        Ok(())
+    }
+
+    fn advance<E>(
+        &mut self,
+        progress: GuestProgress,
+        mut dispatch: impl FnMut(SequencedInput) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        if let Some(mut barrier) = self.barrier {
+            match barrier.phase {
+                BarrierPhase::AwaitingInject { since } => {
+                    let still_pending = match barrier.kind {
+                        BarrierKind::Hover => progress.move_pending,
+                        BarrierKind::Press => progress.button_pending,
+                    };
+                    if !still_pending
+                        || progress.now.saturating_duration_since(since) >= INPUT_INJECT_CAP
+                    {
+                        barrier.phase = BarrierPhase::Settling {
+                            since: progress.now,
+                            frame_before: progress.presented_frames,
+                            idle_before: progress.idle_waits,
+                        };
+                        self.barrier = Some(barrier);
+                    }
+                }
+                BarrierPhase::Settling {
+                    since,
+                    frame_before,
+                    idle_before,
+                } => {
+                    let elapsed = progress.now.saturating_duration_since(since);
+                    let active_settled =
+                        progress.presented_frames > frame_before && elapsed >= INPUT_SETTLE_MIN;
+                    let idle_settled = progress.idle_waits > idle_before;
+                    let timed_out = elapsed >= INPUT_SETTLE_MAX;
+                    if active_settled || idle_settled || timed_out {
+                        self.barrier = None;
+                    }
+                }
+            }
+        }
+        while let Some(&front) = self.pending.front() {
+            if let Some(barrier) = self.barrier
+                && Self::blocked_by(barrier.kind, front.message)
+            {
+                break;
+            }
+            let input = self.pending.pop_front().unwrap();
+            let queued = dispatch(input)?;
+            self.after_dispatch(input, queued, progress.now);
+        }
+        Ok(())
+    }
+
+    fn after_dispatch(&mut self, input: SequencedInput, queued: bool, now: Instant) {
+        if Self::is_mouse_move(input.message) {
+            let pos = (input.target, input.lparam);
+            let changed = self.last_cursor != Some(pos);
+            self.last_cursor = Some(pos);
+            // Only arm a hover barrier for unpressed position changes; drags
+            // (`wparam & 0x73 != 0`) and stationary moves pass through freely.
+            if queued && changed && input.wparam & 0x73 == 0 {
+                self.barrier = Some(Barrier {
+                    kind: BarrierKind::Hover,
+                    phase: BarrierPhase::AwaitingInject { since: now },
+                });
+            }
+        } else if Self::is_mouse_press(input.message) {
+            self.last_cursor = Some((input.target, input.lparam));
+            if queued {
+                self.barrier = Some(Barrier {
+                    kind: BarrierKind::Press,
+                    phase: BarrierPhase::AwaitingInject { since: now },
+                });
+            }
+        } else if Self::is_mouse_release(input.message) {
+            self.last_cursor = Some((input.target, input.lparam));
+        }
+    }
+}
+
+/// What the session gets from the shell before the process starts.
+struct Host {
+    capture: Option<adv_device::frame::Waker>,
+    background: LocalSender,
+    gpu: Option<adv_device::gpu::Gpu>,
+
+    pacer: Option<super::frame_pacer::HostPacer>,
+}
+
+/// Imports a `.reg` file or runs a `.bat` / `.cmd` registry restore script in
+/// the game's Wine environment (same prefix, drive letter, discs and code page).
+pub(crate) fn import_registry(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    file: &Path,
+) -> Result<adv_runtime::wine::session::RegistryReport, String> {
+    let (prefix, debug, codepage) = facts(options)?;
+    let config = config(options, dist, &prefix, &debug, codepage, "", None);
+    environment.import_registry(&config, file)
+}
+
+/// Exports portable save-tracked registry subtrees from the Wine prefix.
+pub(crate) fn export_registry_trees(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    logical_keys: &[String],
+) -> Result<std::collections::BTreeMap<String, adv_runtime::wine::session::RegistryTree>, String> {
+    let (prefix, debug, codepage) = facts(options)?;
+    let config = config(options, dist, &prefix, &debug, codepage, "", None);
+    environment.export_registry_trees(&config, logical_keys)
+}
+
+/// Replaces managed save-tracked registry subtrees in the Wine prefix.
+pub(crate) fn restore_registry_trees(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    managed_roots: &[String],
+    trees: &std::collections::BTreeMap<String, adv_runtime::wine::session::RegistryTree>,
+) -> Result<usize, String> {
+    let (prefix, debug, codepage) = facts(options)?;
+    let config = config(options, dist, &prefix, &debug, codepage, "", None);
+    environment.restore_registry_trees(&config, managed_roots, trees)
+}
+
+/// Runs `run`, which ends its session, between the registry watch and settle
+/// of the script `options` start (WINE-SES-11), and returns what it wrote.
+fn watching_registry<R, E: From<String>>(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    run: impl FnOnce(&mut WineHost) -> Result<R, E>,
+) -> Result<(R, Option<adv_runtime::wine::session::RegistryReport>), E> {
+    let (prefix, debug, codepage) = facts(options).map_err(E::from)?;
+    let config = config(options, dist, &prefix, &debug, codepage, "", None);
+    let watch = environment
+        .watch_registry(&config, &session_options(options))
+        .map_err(E::from)?;
+    let result = run(environment)?;
+    let report = watch
+        .map(|watch| environment.settle_registry(&config, &watch))
+        .transpose()
+        .map_err(E::from)?;
+    Ok((result, report))
+}
+
+/// Settles a completed session's write journal into portable save locations
+/// against the host's flushed Wine server (WINE-SES-16).
+fn settle_saves(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    pending: &adv_runtime::wine::session::PendingSaves,
+) -> Option<adv_runtime::wine::session::SaveObservation> {
+    let settled = (|| -> Result<adv_runtime::wine::session::SaveObservation, String> {
+        let (prefix, debug, codepage) = facts(options)?;
+        let config = config(options, dist, &prefix, &debug, codepage, "", None);
+        environment.settle_saves(&config, pending)
+    })();
+    let obs = match settled {
+        Ok(obs) => obs,
+        Err(error) => {
+            eprintln!("warning: save registry verification failed: {error}");
+            pending.settle_offline()
+        }
+    };
+    (!obs.is_empty()).then_some(obs)
+}
+
+/// The programs setups installed on the prefix of `options` (WINE-SES-14).
+pub(crate) fn installed(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+) -> Result<Vec<adv_runtime::wine::session::Installed>, String> {
+    let (prefix, debug, codepage) = facts(options)?;
+    let config = config(options, dist, &prefix, &debug, codepage, "", None);
+    environment.installed(&config, &session_options(options))
+}
+
+/// The prefix, `WINEDEBUG` and code page a session of `options` runs with.
+fn facts(options: &Options) -> Result<(std::path::PathBuf, String, u32), String> {
+    let prefix = match &options.wine_prefix {
+        Some(prefix) => prefix.clone(),
+        None => options
+            .data_dir
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("wine"),
+    };
+    let prefix = std::path::absolute(prefix).map_err(|e| e.to_string())?;
+    let debug = std::env::var("WINEDEBUG").unwrap_or_default();
+    let codepage = match options.codepage {
+        Some(codepage) => codepage,
+        None => options.detect_codepage().map_err(|e| e.to_string())?,
+    };
+    Ok((prefix, debug, codepage))
+}
+
+fn config<'a>(
+    options: &'a Options,
+    dist: &'a Path,
+    prefix: &'a Path,
+    debug: &'a str,
+    codepage: u32,
+    fonts: &'a str,
+    stdout: Option<std::os::fd::RawFd>,
+) -> Config<'a> {
+    Config {
+        dist,
+        prefix,
+        drive: options.wine_drive.as_deref(),
+        locale: adv_runtime::wine::session::locale(codepage),
+        fonts,
+        exe: options.exe.as_deref(),
+        width: options.width,
+        height: options.height,
+        jit: options.jit,
+        debug,
+        stdout,
+    }
+}
+
+fn session_options(options: &Options) -> SessionOptions {
+    use adv_runtime::wine::session::{Image, Program};
+    SessionOptions {
+        fonts: adv_runtime::FontOverrides {
+            families: options.font_families.clone(),
+            antialiased: options.font_smoothing,
+        },
+        font_files: options.font_files.clone(),
+        cdroms: options.cdroms.clone(),
+        network: options.network.clone(),
+        install_dir: options.install_dir.clone(),
+        main_arguments: options.main_arguments.clone(),
+        program: options.program.as_ref().map(|program| Program {
+            arguments: program.arguments.clone(),
+            output: options
+                .console
+                .as_ref()
+                .map(|console| console.output.as_raw_fd()),
+            input: options
+                .console
+                .as_ref()
+                .map(|console| console.input.as_raw_fd()),
+            ..Program::new(match &program.image {
+                crate::ProgramImage::Guest(path) => Image::Guest(path.clone()),
+                crate::ProgramImage::Host(path) => Image::Host(path.clone()),
+            })
+        }),
+        replacements: Vec::new(),
+        profile: options.system.profile(),
+        sound_bank: options.system.sound_bank.clone(),
+    }
+}
+
+fn start(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    wake: WakeEvent,
+    keys: &Arc<KeyState>,
+    host: Host,
+) -> Result<Session, String> {
+    let (prefix, debug, codepage) = facts(options)?;
+    let config = config(
+        options,
+        dist,
+        &prefix,
+        &debug,
+        codepage,
+        adv_runtime::wine::session::HOST_FONTS,
+        Some(libc::STDOUT_FILENO),
+    );
+    let gpu_wake = wake.clone();
+    let codec_kernels = options.codec_kernels;
+    let fonts = session_options(options);
+    environment.start(&config, wake.clone(), &fonts, move |machine| {
+        if let Some(waker) = host.capture {
+            machine.ext.insert(waker);
+        }
+        Session::install_codec_kernels(machine, codec_kernels);
+        machine.cpu.set_background_sender(host.background)?;
+        options.configure_machine(machine, &wake, keys)?;
+        if let Some(pacer) = host.pacer {
+            if let Some(vsync) = &pacer.vsync {
+                machine.ext.insert(vsync.clone());
+            }
+            let keys = pacer.keys.clone();
+            machine
+                .sys
+                .set_frame_pacer(Some(Arc::new(pacer)), Some(keys));
+        }
+        Session::configure_graphics(machine, options.d3d9_sm3, Some(options.gpu_cache_dir()));
+        if let Some(gpu) = host.gpu {
+            Session::attach_gpu(machine, gpu, gpu_wake)?;
+        }
+
+        Ok(())
+    })
+}
+
+fn display_timings_requested(options: &Options) -> bool {
+    options.frame_budget
+        || options.profile
+        || options.host_profile.is_some()
+        || options.schedule_profile.is_some()
+        || super::debug::requested(options.debug)
+}
+
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub(super) fn run(options: &Options, dist: &Path) -> Result<u8, String> {
+    crate::execution::raise_open_file_limit();
+    let wake = WakeEvent::new().map_err(|e| e.to_string())?;
+    let mut background =
+        adv_sync::background::Builder::new(wake.clone()).map_err(|e| e.to_string())?;
+    let sender = background
+        .sender_with_capacity_wake(8, 8, wake.clone())
+        .map_err(|e| e.to_string())?;
+    let mut service = background.start().map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut display_startup = crate::display::headless(
+            options.gpu_software,
+            (options.width, options.height),
+            wake.clone(),
+            Some(options.gpu_health_dir()),
+        )?;
+        if display_timings_requested(options) {
+            display_startup.set_timings(true);
+        }
+        let debug_display =
+            super::debug::requested(options.debug).then(|| display_startup.debug_settings());
+        let display_gpu = display_startup.start()?;
+        let gpu = if options.headless_gpu {
+            let gpu = display_gpu.fork().map_err(|e| e.to_string())?;
+
+            Some(gpu)
+        } else {
+            None
+        };
+        let host = Host {
+            capture: Some(display_gpu.waker()),
+            background: sender.into_local(),
+            gpu,
+
+            pacer: None,
+        };
+        super::panic_report::watch(options, false);
+        let debugger = super::debug::start(options, false, wake.clone(), debug_display);
+        let keys = Arc::new(KeyState::default());
+        let started = Instant::now();
+        let ((code, frames), registry) = watching_registry::<_, String>(
+            &mut WineHost::default(),
+            options,
+            dist,
+            |environment| {
+                let session = start(environment, options, dist, wake.clone(), &keys, host)?;
+                let (code, session, _) =
+                    drive(options, session, None, &keys, &wake, debugger, started)
+                        .map_err(|e| e.message)?;
+                Ok((code, session.presented_frames()))
+            },
+        )?;
+        eprintln!(
+            "wine: exit {code} after {:.2}s, {frames} frames presented",
+            started.elapsed().as_secs_f64(),
+        );
+        if let Some(registry) = registry {
+            eprintln!(
+                "wine: the script wrote {} registry entries, {} mirrored from WOW6432Node",
+                registry.entries, registry.normalized_wow64
+            );
+        }
+        Ok(code)
+    })();
+    service.shutdown();
+    result
+}
+
+/// The execution worker of a windowed run: the guest presents through the
+/// UI's frame mailbox on the UI's GPU.
+pub(super) fn run_execution(
+    environment: &mut WineHost,
+    options: &Options,
+    dist: &Path,
+    mut worker: frontend::Worker,
+    wake: WakeEvent,
+    keys: Arc<KeyState>,
+    background: adv_sync::background::Sender,
+) -> Result<Finished, RunError> {
+    let started = Instant::now();
+    super::panic_report::watch(options, true);
+    let debug_display = super::debug::requested(options.debug)
+        .then(|| {
+            worker
+                .display
+                .as_ref()
+                .map(|startup| startup.debug_settings())
+        })
+        .flatten();
+    let gpu = worker
+        .display
+        .take()
+        .map(|mut startup| {
+            if options.tuning.is_some_and(|t| t.damage_overlay) {
+                startup.debug_settings().damage(true);
+            }
+            if display_timings_requested(options) {
+                startup.set_timings(true);
+            }
+            startup.start()
+        })
+        .transpose()
+        .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    let pacer = super::frame_pacer::HostPacer {
+        vsync: worker.vsync.take(),
+        cadence_origin: worker.cadence_origin.take(),
+        keys: keys.clone(),
+        origin: Instant::now(),
+    };
+    let host = Host {
+        capture: gpu.as_ref().map(|g| g.waker()),
+        background: background.into_local(),
+
+        gpu,
+
+        pacer: Some(pacer),
+    };
+    let debugger = super::debug::start(options, true, wake.clone(), debug_display);
+    let ((exit_code, summary, pending_saves, missing_fonts), registry) =
+        watching_registry::<_, RunError>(environment, options, dist, |environment| {
+            let session = start(environment, options, dist, wake.clone(), &keys, host)
+                .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+            // The session ends before the registry and save journal settle.
+            let (exit_code, mut session, summary) = drive(
+                options,
+                session,
+                Some(worker),
+                &keys,
+                &wake,
+                debugger,
+                started,
+            )?;
+            let pending_saves = session.take_save_journal();
+            let missing_fonts = session.unresolved_fonts();
+            drop(session);
+            Ok((exit_code, summary, pending_saves, missing_fonts))
+        })?;
+    let saves =
+        pending_saves.and_then(|pending| settle_saves(environment, options, dist, &pending));
+    Ok(Finished {
+        exit_code,
+        summary,
+        registry,
+        saves,
+        missing_fonts,
+    })
+}
+
+/// Headless answers to dialogs: each one's default button, pressed once its
+/// dialog has waited the configured time, at most [`AUTO_CLICKS`] times.
+#[derive(Default)]
+struct AutoDialog {
+    seen: HashMap<u32, (Instant, u32)>,
+}
+
+impl AutoDialog {
+    fn answer(&mut self, delay: Duration, session: &mut Session, now: Instant) {
+        let set = session.dialogs();
+        self.seen
+            .retain(|hwnd, _| set.dialogs.iter().any(|dialog| dialog.target.hwnd == *hwnd));
+        for dialog in set.dialogs.iter().filter(|dialog| dialog.enabled) {
+            let (since, clicks) = self.seen.entry(dialog.target.hwnd).or_insert((now, 0));
+            if *clicks >= AUTO_CLICKS || now < *since + delay * (*clicks + 1) {
+                continue;
+            }
+            let buttons: Vec<_> = dialog
+                .controls
+                .iter()
+                .filter(|control| {
+                    control.target.parent == dialog.target.hwnd
+                        && control.class.eq_ignore_ascii_case("Button")
+                        && control.style & 0xf <= 1
+                        && control.visible
+                        && control.enabled
+                })
+                .collect();
+            let pick = buttons
+                .iter()
+                .find(|button| button.style & 0xf == 1)
+                .or_else(|| buttons.iter().find(|button| button.target.id == 1))
+                .or_else(|| buttons.first());
+            if let Some(button) = pick {
+                *clicks += 1;
+                log::info!(
+                    "headless: pressing [{}] in window \"{}\"",
+                    button.text,
+                    dialog.text
+                );
+                session.dialog_event(DialogEvent::Click(button.target));
+            }
+        }
+    }
+}
+
+struct Metrics {
+    audio: super::audio::AudioOutput,
+    since: Instant,
+    first_frame_seconds: Option<f64>,
+    start_frame: u64,
+    performance: super::performance::Performance,
+    gate: control::SceneGate,
+}
+
+impl Metrics {
+    fn new(audio: super::audio::AudioOutput) -> Self {
+        Self {
+            audio,
+            since: Instant::now(),
+            first_frame_seconds: None,
+            start_frame: 0,
+            performance: super::performance::Performance::default(),
+            gate: control::SceneGate::default(),
+        }
+    }
+}
+
+fn complete_gate(completion: control::GateCompletion, session: &mut Session, keys: &KeyState) {
+    let release = completion.release.map(|key| {
+        keys.set(key, false);
+        (
+            key,
+            session.input_view().top != 0 && session.input(0x101, key, 0xc000_0001).is_ok(),
+        )
+    });
+    control::acknowledge(match (completion.result, release) {
+        (Ok(message), Some((key, true))) => {
+            Ok(format!("{message} release={key} release_posted=true"))
+        }
+        (Ok(message), None) => Ok(format!("{message} release=none")),
+        (Ok(message), Some((key, false))) => Err(format!(
+            "{message} release={key} release_posted=false: no guest target window"
+        )),
+        (Err(message), release) => Err(format!(
+            "{message} release={} release_posted={}",
+            release.map_or_else(|| "none".into(), |(key, _)| key.to_string()),
+            release.is_some_and(|(_, posted)| posted)
+        )),
+    });
+}
+
+fn observe_gate(
+    session: &mut Session,
+    metrics: &mut Metrics,
+) -> Result<Option<control::GateCompletion>, String> {
+    let before = metrics.gate.check_duration();
+    if metrics
+        .gate
+        .needs_frame_pixels(session.presented_frames(), session.frame().frames)
+    {
+        let started = Instant::now();
+        session.capture()?;
+        metrics.gate.frame_capture(started.elapsed());
+    }
+
+    let serial = session.frame().frames;
+
+    let completion = metrics.gate.observe(
+        serial,
+        session.frame().width,
+        &session.frame().bgra,
+        Instant::now(),
+    );
+    if let Some(budget) = &mut session.machine.sys.stats.frame_budget {
+        budget.scene_check(metrics.gate.check_duration().saturating_sub(before));
+    }
+    Ok(completion)
+}
+
+/// The shared diagnostic report fields that this stack can measure.
+#[derive(Default)]
+struct Outcome {
+    reason: &'static str,
+    exit_code: Option<u32>,
+    failure: Option<String>,
+    screenshot_error: Option<String>,
+}
+
+fn audio_report(session: &Session, output: &super::audio::AudioOutput) -> String {
+    let failures = session
+        .directsound_create_failures()
+        .into_iter()
+        .map(|(reason, count)| format!("\"{reason}\": {count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "\"audio\": {{{}, \"directsound_create_failures\": {{{}}}}}",
+        output.json_fields(),
+        failures
+    )
+}
+
+/// The session mixer's PCM counters, shared by every process of the run.
+fn pcm_report(session: &Session) -> String {
+    let pcm = session.audio_stream().metrics();
+    format!(
+        concat!(
+            "\"pcm\": {{\"queued_blocks\": {}, \"queued_source_frames\": {}, ",
+            "\"playback_starts\": {}, \"flushes\": {}, \"ends\": {}, \"removals\": {}, ",
+            "\"max_stream_queue_us\": {}, \"missing_stream_frames\": {}, ",
+            "\"missing_output_frames\": {}, \"low_lead_events\": {}, ",
+            "\"min_lead_ratio_permille\": {}}}"
+        ),
+        pcm.queued_blocks,
+        pcm.queued_source_frames,
+        pcm.playback_starts,
+        pcm.flushes,
+        pcm.ends,
+        pcm.removals,
+        pcm.max_stream_queue_us,
+        pcm.missing_stream_frames,
+        pcm.missing_output_frames,
+        pcm.low_lead_events,
+        pcm.min_lead_ratio_permille,
+    )
+}
+
+fn report(
+    options: &Options,
+    session: &Session,
+    metrics: &Metrics,
+    started: Instant,
+    outcome: Option<&Outcome>,
+) -> String {
+    let frame = session.frame();
+    let sys = &session.machine.sys;
+    let mut fields = vec![
+        format!("\"exe\": {}", json(&options.started())),
+        format!(
+            "\"backend\": {}",
+            json(if options.jit { "jit" } else { "interpreter" })
+        ),
+        format!(
+            "\"stop_reason\": {}",
+            json(outcome.map_or("running", |outcome| outcome.reason))
+        ),
+        format!(
+            "\"guest_exit_code\": {}",
+            outcome
+                .and_then(|outcome| outcome.exit_code)
+                .map_or_else(|| "null".into(), |code| code.to_string())
+        ),
+        format!(
+            "\"failure\": {}",
+            outcome
+                .and_then(|outcome| outcome.failure.as_deref())
+                .map_or_else(|| "null".into(), json)
+        ),
+        format!(
+            "\"screenshot_error\": {}",
+            outcome
+                .and_then(|outcome| outcome.screenshot_error.as_deref())
+                .map_or_else(|| "null".into(), json)
+        ),
+        format!(
+            "\"elapsed_seconds\": {:.6}",
+            started.elapsed().as_secs_f64()
+        ),
+        format!(
+            "\"first_frame_seconds\": {}",
+            metrics
+                .first_frame_seconds
+                .map_or_else(|| "null".into(), |seconds| format!("{seconds:.6}"))
+        ),
+        format!(
+            "\"frames\": {}",
+            session.presented_frames() - metrics.start_frame
+        ),
+        format!("\"width\": {}, \"height\": {}", frame.width, frame.height),
+        format!(
+            "\"frame_fnv1a64\": \"{:016x}\"",
+            super::checksum(&frame.bgra)
+        ),
+        format!("\"idle_waits\": {}", session.control_metrics().idle_waits),
+        format!(
+            "\"idle_wait_seconds\": {:.6}",
+            session.control_metrics().wait_time.as_secs_f64()
+        ),
+        format!("\"guest_contexts\": {}", sys.contexts.len()),
+        format!("\"host_calls\": {}", sys.host_calls),
+        format!("\"tls_images\": {}", sys.tls_images.len()),
+        format!(
+            "\"time_skip\": {{\"enabled\": {}, \"jumps\": {}, \"skipped_guest_us\": {}}}",
+            options.time_skip, sys.scheduling.active_time_skips, sys.scheduling.active_time_skip_us
+        ),
+        format!(
+            "\"tier0_instructions\": {}",
+            session
+                .machine
+                .cpu
+                .tier0_instructions()
+                .map_or_else(|| "null".into(), |count| count.to_string())
+        ),
+        session.machine.cpu.report_fields(),
+        format!("\"performance\": {}", metrics.performance.json()),
+        audio_report(session, &metrics.audio),
+        pcm_report(session),
+        format!("\"scene_gate\": {}", metrics.gate.json()),
+        format!("\"wine_boundaries\": {}", session.boundaries().json(24)),
+    ];
+    if let Some((live, peak)) = crate::heap::usage() {
+        fields.push(format!("\"live_heap_bytes\": {live}"));
+        fields.push(format!("\"peak_heap_bytes\": {peak}"));
+    }
+    #[cfg(feature = "gpu")]
+    if let Some(counters) = adv_runtime::d3d9_counters(&session.machine.ext) {
+        let frames = counters.presents.max(1) as f64;
+        fields.push(format!(
+            concat!(
+                "\"d3d9\": {{\"fixed_draws\": {}, \"fixed_shaders_built\": {}, ",
+                "\"fixed_shader_cache_hits\": {}, \"draw_key_hashes\": {}, ",
+                "\"reused_draws\": {}, \"rested_draws\": {}, ",
+                "\"recorded_commands\": {}, \"uncoalesced_gpu_draws\": {}, \"gpu_draws\": {}, ",
+                "\"fast_path_draws\": {}, \"general_path_draws\": {}, ",
+                "\"recorded_commands_per_frame\": {:.2}, \"uncoalesced_gpu_draws_per_frame\": {:.2}, ",
+                "\"gpu_draws_per_frame\": {:.2}, \"fast_path_draws_per_frame\": {:.2}, ",
+                "\"general_path_draws_per_frame\": {:.2}, ",
+                "\"readback_bytes\": {}, \"readback_bytes_per_frame\": {:.2}}}"
+            ),
+            counters.fixed_draws,
+            counters.fixed_shaders_built,
+            counters.fixed_shader_cache_hits,
+            counters.draw_key_hashes,
+            counters.reused_draws,
+            counters.rested_draws,
+            counters.recorded_commands,
+            counters.uncoalesced_gpu_draws,
+            counters.gpu_draws,
+            counters.fast_path_draws,
+            counters.general_path_draws,
+            counters.recorded_commands as f64 / frames,
+            counters.uncoalesced_gpu_draws as f64 / frames,
+            counters.gpu_draws as f64 / frames,
+            counters.fast_path_draws as f64 / frames,
+            counters.general_path_draws as f64 / frames,
+            counters.readback_bytes,
+            counters.readback_bytes as f64 / frames,
+        ));
+    }
+    #[cfg(all(feature = "gpu", feature = "graphics-counters"))]
+    {
+        let ext = &session.machine.ext;
+        if let Some(traffic) =
+            adv_runtime::d3d11_traffic(ext).or_else(|| adv_runtime::d3d9_traffic(ext))
+        {
+            let front = |counters: Option<adv_runtime::D3d9Counters>| {
+                counters.map_or_else(
+                    || "null".to_owned(),
+                    |counters| format!(
+                        "{{\"presents\": {}, \"damage_pixels\": {}, \"maps\": {}, \"constant_time_maps\": {}}}",
+                        counters.presents, counters.damage_pixels, counters.maps, counters.constant_time_maps
+                    ),
+                )
+            };
+            fields.push(format!(
+                concat!(
+                    "\"graphics_parity\": {{\"submissions\": {}, \"upload_bytes\": {}, \"readback_bytes\": {}, ",
+                    "\"expanded_passes\": {}, \"promoted_loads\": {}, \"promoted_stores\": {}, ",
+                    "\"d3d9\": {}, \"d3d11\": {}}}"
+                ),
+                traffic.submissions,
+                traffic.upload_bytes,
+                traffic.readback_bytes,
+                traffic.expanded_passes,
+                traffic.promoted_loads,
+                traffic.promoted_stores,
+                front(adv_runtime::d3d9_counters(ext)),
+                front(adv_runtime::d3d11_counters(ext))
+            ));
+        }
+        if let Some(counts) = adv_runtime::d3d11_capture_counters(ext) {
+            fields.push(format!(
+                concat!(
+                    "\"d3d11_captures\": {{\"ring_bytes\": {}, \"captures_reused\": {}, ",
+                    "\"buffers_created\": {}, \"image_views_created\": {}, \"device_memory_created\": {}, ",
+                    "\"descriptor_sets_allocated\": {}, \"descriptor_set_updates\": {}, \"descriptor_pushes\": {}}}"
+                ),
+                counts.ring_bytes,
+                counts.captures_reused,
+                counts.buffers_created,
+                counts.image_views_created,
+                counts.device_memory_created,
+                counts.descriptor_sets_allocated,
+                counts.descriptor_set_updates,
+                counts.descriptor_pushes,
+            ));
+        }
+        if let Some(counts) = adv_runtime::d3d11_variant_counters(ext) {
+            fields.push(format!(
+                "\"d3d11_shader_variants\": {{\"hits\": {}, \"misses\": {}, \"last_miss_frame\": {}}}",
+                counts.hits, counts.misses, counts.last_miss_frame,
+            ));
+        }
+    }
+
+    let mut codec = adv_runtime::wine::vorbisfile::stats(&session.machine).map_or_else(
+        || "{\"provider\": \"guest\"}".into(),
+        |s| format!(concat!("{{\"provider\": \"native\", \"opens\": {}, \"failed_opens\": {}, ",
+            "\"clears\": {}, \"active_streams\": {}, \"decoded_packets\": {}, \"decoded_frames\": {}, ",
+            "\"guest_callbacks\": {}, \"read_callbacks\": {}, \"seek_callbacks\": {}, \"tell_callbacks\": {}, ",
+            "\"close_callbacks\": {}, \"callback_bytes\": {}, \"metadata_scans\": {}}}"),
+            s.opens, s.failed_opens, s.clears, s.active_streams, s.decoded_packets, s.decoded_frames,
+            s.guest_callbacks, s.read_callbacks, s.seek_callbacks, s.tell_callbacks, s.close_callbacks, s.callback_bytes, s.metadata_scans),
+    );
+    if let Some(selection) = session
+        .machine
+        .ext
+        .try_get::<adv_runtime::wine::vorbisfile::Selection>()
+    {
+        codec.pop();
+        codec.push_str(&format!(
+            ", \"selection_reason\": {}}}",
+            selection
+                .reason
+                .as_deref()
+                .map_or_else(|| "null".into(), json)
+        ));
+    }
+    if let Some(kernels) = adv_runtime::wine::codec::stats(&session.machine.ext) {
+        let theora = kernels.theora;
+        let run_ahead = theora.run_ahead;
+        codec.pop();
+        codec.push_str(&format!(
+            concat!(
+                ", \"mdct\": {{\"installed\": {}, \"native_calls\": {}, \"verify_calls\": {}, ",
+                "\"fallback_calls\": {}, \"last_rejection\": {}}}, ",
+                "\"theora\": {{\"installed\": {}, \"initialized\": {}, \"frames\": {}, \"native_frames\": {}, ",
+                "\"compared_bytes\": {}, \"different_bytes\": {}, \"state_mismatches\": {}, ",
+                "\"predicted\": {}, \"committed\": {}, \"mismatched\": {}, ",
+                "\"mismatched_controls\": {}, \"discarded\": {}, ",
+                "\"no_prediction\": {}, \"no_prediction_callback\": {}, \"owner_wait_ns\": {}, ",
+                "\"linked\": {}, \"unlinked_wrote\": {}, \"readahead_packets\": {}, ",
+                "\"wait_not_started_ns\": {}, \"wait_in_flight_ns\": {}, \"lead_packets_sum\": {}, ",
+                "\"reason\": {}}}}}"
+            ),
+            kernels.installed,
+            kernels.native_calls,
+            kernels.verify_calls,
+            kernels.fallback_calls,
+            kernels
+                .last_rejection
+                .as_deref()
+                .map_or_else(|| "null".into(), json),
+            theora.installed,
+            theora.initialized,
+            theora.frames,
+            theora.native_frames,
+            theora.compared_bytes,
+            theora.different_bytes,
+            theora.state_mismatches,
+            run_ahead.predicted,
+            run_ahead.committed,
+            run_ahead.mismatched,
+            run_ahead.mismatched_controls,
+            run_ahead.discarded,
+            run_ahead.no_prediction,
+            run_ahead.no_prediction_callback,
+            run_ahead.owner_wait_ns,
+            run_ahead.linked,
+            run_ahead.unlinked_wrote,
+            run_ahead.readahead_packets,
+            run_ahead.wait_not_started_ns,
+            run_ahead.wait_in_flight_ns,
+            run_ahead.lead_packets_sum,
+            theora.reason.as_deref().map_or_else(|| "null".into(), json),
+        ));
+    }
+    fields.push(format!("\"codec\": {codec}"));
+    let (wmv, video) = adv_runtime::wine::media_diagnostics(&session.machine.ext);
+    let last_visible_layer = video.last_visible_layer.map_or_else(
+        || "null".into(),
+        |layer| {
+            format!(
+                concat!(
+                    "{{\"frame_size\":[{},{}],\"source\":[{},{},{},{}],",
+                    "\"destination\":[{},{},{},{}],\"clip\":[{},{},{},{}],",
+                    "\"canvas\":[{},{}]}}"
+                ),
+                layer.frame_width,
+                layer.frame_height,
+                layer.source[0],
+                layer.source[1],
+                layer.source[2],
+                layer.source[3],
+                layer.destination[0],
+                layer.destination[1],
+                layer.destination[2],
+                layer.destination[3],
+                layer.clip[0],
+                layer.clip[1],
+                layer.clip[2],
+                layer.clip[3],
+                layer.canvas[0],
+                layer.canvas[1],
+            )
+        },
+    );
+    let wmv_reader_events = wmv
+        .reader_events
+        .iter()
+        .map(|[reader, event, first, second]| format!("[{reader},{event},{first},{second}]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    fields.push(format!(
+        concat!(
+            "\"native_media\": {{\"wmv\": {{\"readers\": {}, ",
+            "\"stream_seek_calls\": {}, \"stream_seek_failures\": {}, ",
+            "\"stream_read_calls\": {}, \"stream_read_failures\": {}, ",
+            "\"stream_read_bytes\": {}, \"stream_read_empty\": {}, ",
+            "\"stream_read_streams_finished\": {}, \"samples\": {}, ",
+            "\"compressed_samples\": {}, \"decoded_samples\": {}, \"sample_bytes\": {}, ",
+            "\"decoded_frames\": {}, \"decoded_video_frames\": {}, ",
+            "\"decode_errors\": {}, \"next_sample_calls\": {}, ",
+            "\"next_sample_polls\": {}, \"next_sample_waits\": {}, ",
+            "\"next_sample_invalid_args\": {}, \"next_sample_no_stream\": {}, ",
+            "\"next_sample_no_data\": {}, \"reader_events\": [{}], ",
+            "\"reader_event_drops\": {}}}, ",
+            "\"directshow_video\": {{\"published_frames\": {}, \"layer_updates\": {}, ",
+            "\"visible_updates\": {}, \"empty_updates\": {}, \"layer_errors\": {}, ",
+            "\"last_frame_size\": [{},{}], \"last_visible_layer\": {}}}}}"
+        ),
+        wmv.readers,
+        wmv.stream_seek_calls,
+        wmv.stream_seek_failures,
+        wmv.stream_read_calls,
+        wmv.stream_read_failures,
+        wmv.stream_read_bytes,
+        wmv.stream_read_empty,
+        wmv.stream_read_streams_finished,
+        wmv.samples,
+        wmv.compressed_samples,
+        wmv.decoded_samples,
+        wmv.sample_bytes,
+        wmv.decode_stats.decoded_frames.load(Ordering::Relaxed),
+        wmv.decode_stats
+            .decoded_video_frames
+            .load(Ordering::Relaxed),
+        wmv.decode_stats.decode_errors.load(Ordering::Relaxed),
+        wmv.next_sample_calls,
+        wmv.next_sample_polls,
+        wmv.next_sample_waits,
+        wmv.next_sample_invalid_args,
+        wmv.next_sample_no_stream,
+        wmv.next_sample_no_data,
+        wmv_reader_events,
+        wmv.reader_event_drops,
+        video.published_frames,
+        video.layer_updates,
+        video.visible_updates,
+        video.empty_updates,
+        video.layer_errors,
+        video.last_frame_width,
+        video.last_frame_height,
+        last_visible_layer,
+    ));
+    if let Some(diagnostics) = &sys.stats.wait_diagnostics {
+        fields.push(format!("\"wait_diagnostics\": {}", diagnostics.json()));
+    }
+    if let Some(budget) = &sys.stats.frame_budget {
+        fields.push(format!("\"frame_budget\": {}", budget.json()));
+    }
+    format!("{{\n  {}\n}}\n", fields.join(",\n  "))
+}
+
+/// Adapter for the same debugger protocol and snapshots as the built-in stack.
+struct DebugSession<'a> {
+    session: &'a Session,
+    options: &'a Options,
+    metrics: &'a Metrics,
+    started: Instant,
+}
+
+impl DebugTarget for DebugSession<'_> {
+    type Backend = adv_runtime::Cpu;
+    fn machine(&self) -> &adv_machine::Machine<Self::Backend> {
+        &self.session.machine
+    }
+    fn guest_place(&self, address: u32) -> String {
+        self.session.guest_place(address)
+    }
+    fn modules_report(&self) -> String {
+        self.session.modules_report()
+    }
+    fn image_ranges(&self) -> Result<Vec<(u32, u32)>, String> {
+        Ok(self
+            .session
+            .debug_modules()?
+            .iter()
+            .map(|m| (m.base, m.size))
+            .collect())
+    }
+    fn profile_process_known(&self) -> bool {
+        false
+    }
+    fn profile_place(&self, address: u32) -> String {
+        format!("{address:#010x} (sample process unavailable)")
+    }
+    fn debug_counters(&self) -> [u64; 8] {
+        self.session.debug_counters()
+    }
+    fn calls_report(&self, count: usize) -> String {
+        format!(
+            "pid {:#x}: NT/Unix and host-module calls (Wine PE calls are not traced)\n{}",
+            self.session.machine.sys.pid,
+            self.session.machine.sys.recent_calls_tail(count).join("\n")
+        )
+    }
+    fn contexts_report(&self) -> String {
+        self.session.contexts_report()
+    }
+    fn api_gaps_report(&self) -> String {
+        self.session.sync_api_diagnostics();
+        let gaps = self.session.stub_gaps.borrow();
+        if gaps.called.is_empty() {
+            "no called API gaps".into()
+        } else {
+            gaps.called.iter().cloned().collect::<Vec<_>>().join("\n")
+        }
+    }
+    fn report(&self) -> String {
+        report(self.options, self.session, self.metrics, self.started, None)
+    }
+}
+
+/// Run the guest and answer the host until it exits, the time limit passes
+/// or a closed window's grace ends. Returns the exit code.
+const STATUS_DLL_NOT_FOUND: u32 = 0xc000_0135;
+/// The launch error naming a module the program needs that the Wine
+/// installation does not provide; the launcher words it for the player.
+const MISSING_DLL: &str = "missing_dll:";
+
+fn drive(
+    options: &Options,
+    mut session: Session,
+    mut worker: Option<frontend::Worker>,
+    keys: &Arc<KeyState>,
+    wake: &WakeEvent,
+    mut debugger: Option<super::debug::Debugger>,
+    started: Instant,
+) -> Result<(u8, Session, adv_report::RunSummary), RunError> {
+    let mut metrics = Metrics::new(super::audio::AudioOutput::from_stream(
+        options.audio,
+        worker.is_none(),
+        session.audio_stream(),
+    ));
+    // The guest produces the next interactive frame on this thread, in
+    // headless runs too (HOST-SES-13).
+    #[cfg_attr(
+        not(any(target_vendor = "apple", target_os = "android")),
+        allow(unused_variables)
+    )]
+    let execution_thread = adv_sync::interactive::enter(adv_sync::interactive::Role::Execution);
+    #[cfg(target_os = "android")]
+    let perf_hint = Arc::new(super::performance_hint::PerformanceHint::start());
+    #[cfg(target_os = "android")]
+    {
+        let observer = perf_hint.clone();
+        session
+            .machine
+            .sys
+            .set_frame_observer(Some(Arc::new(move |work| {
+                observer.on_frame(Instant::now(), work);
+            })));
+        metrics.performance.execution_scheduling = Some(super::execution_scheduling(
+            execution_thread.applied(),
+            perf_hint.is_active(),
+            perf_hint.thread_count(),
+        ));
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        metrics.performance.execution_scheduling =
+            Some(super::execution_scheduling(execution_thread.applied()));
+    }
+    metrics.since = started;
+    let mut control = options
+        .control_stdin
+        .then(|| control::Control::start(wake.clone(), keys.clone()))
+        .transpose()
+        .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    let mut recorder = Recorder::open(options.record_input.as_deref(), started)
+        .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    let mut text_log = super::text_log::TextLog::open(options.text_log.as_deref())
+        .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    if text_log.is_some() {
+        session.set_text_records(true);
+    }
+    if let Some(path) = &options.text_probes {
+        let probes = super::text_probes::read(path)
+            .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+        // The log records the bindings, now and when images change.
+        session.set_text_probes(probes);
+    }
+    let auto_delay = options
+        .auto_dialog_ms
+        .map(|ms| Duration::from_millis(u64::from(ms)));
+    let mut auto = AutoDialog::default();
+    let native = worker.is_some() || control.is_some() || auto_delay.is_some();
+    let mut close_at: Option<Instant> = None;
+    let mut minimized = false;
+    let mut suspension = super::Suspension::default();
+    let mut user_closed = false;
+    let mut user_force_closed = false;
+    let mut dialogs_seen = std::collections::HashSet::<u32>::new();
+    let mut sequencer = InputSequencer::default();
+    let mut outcome = Outcome {
+        reason: "host_window_closed",
+        ..Default::default()
+    };
+    let result = (|| -> Result<(), String> {
+        'run: loop {
+            wake.clear_frontend();
+            if let Some(worker) = worker.as_ref().filter(|w| w.stopped()) {
+                // A force close from the UI ends the run as the window
+                // event does; any other stop leaves the guest stranded.
+                if worker.force_closed() {
+                    user_force_closed = true;
+                    break 'run;
+                }
+                return Err("UI stopped while the guest was running".into());
+            }
+            sequencer.advance(
+                GuestProgress {
+                    now: Instant::now(),
+                    move_pending: session.mouse_move_pending(),
+                    button_pending: session.mouse_button_pending(),
+                    presented_frames: session.presented_frames(),
+                    idle_waits: session.control_metrics().idle_waits,
+                },
+                |input| {
+                    if matches!(input.message, 0x201..=0x208) {
+                        frontend::update_keys(keys, input.message, input.wparam, input.lparam);
+                    }
+                    session.input_at_queued(
+                        input.target.as_runtime(),
+                        input.message,
+                        input.wparam,
+                        input.lparam,
+                    )
+                },
+            )?;
+            while let Some(event) = worker
+                .as_mut()
+                .and_then(|worker| worker.next_input(&mut metrics.performance))
+            {
+                match event {
+                    window::Event::Input {
+                        message,
+                        wparam,
+                        lparam,
+                    } => {
+                        if let Some(debugger) = debugger.as_mut()
+                            && super::debug_hotkey(keys, message, wparam)
+                        {
+                            debugger.hotkey(&DebugSession {
+                                session: &session,
+                                options,
+                                metrics: &metrics,
+                                started,
+                            });
+                            continue;
+                        }
+                        Recorder::record(
+                            &mut recorder,
+                            format_args!("input {message:#x} {wparam:#x} {lparam:#x}"),
+                        );
+                        #[cfg(target_os = "android")]
+                        perf_hint.on_input(Instant::now());
+                        sequencer.push(
+                            SequencedInput {
+                                target: PointerTarget::Frame,
+                                message,
+                                wparam,
+                                lparam,
+                            },
+                            Instant::now(),
+                            |input| {
+                                if matches!(input.message, 0x201..=0x208) {
+                                    frontend::update_keys(
+                                        keys,
+                                        input.message,
+                                        input.wparam,
+                                        input.lparam,
+                                    );
+                                }
+                                session.input_at_queued(
+                                    input.target.as_runtime(),
+                                    input.message,
+                                    input.wparam,
+                                    input.lparam,
+                                )
+                            },
+                        )?;
+                    }
+                    window::Event::WindowInput {
+                        window,
+                        message,
+                        wparam,
+                        lparam,
+                    } => {
+                        Recorder::record(
+                            &mut recorder,
+                            format_args!(
+                                "window-input {window:#x} {message:#x} {wparam:#x} {lparam:#x}"
+                            ),
+                        );
+                        #[cfg(target_os = "android")]
+                        perf_hint.on_input(Instant::now());
+                        sequencer.push(
+                            SequencedInput {
+                                target: PointerTarget::Window(window),
+                                message,
+                                wparam,
+                                lparam,
+                            },
+                            Instant::now(),
+                            |input| {
+                                if matches!(input.message, 0x201..=0x208) {
+                                    frontend::update_keys(
+                                        keys,
+                                        input.message,
+                                        input.wparam,
+                                        input.lparam,
+                                    );
+                                }
+                                session.input_at_queued(
+                                    input.target.as_runtime(),
+                                    input.message,
+                                    input.wparam,
+                                    input.lparam,
+                                )
+                            },
+                        )?;
+                    }
+
+                    window::Event::Text(text, reply) => {
+                        Recorder::record(&mut recorder, format_args!("text {text}"));
+                        let _ = reply.send(session.text(&text));
+                    }
+                    window::Event::Close => {
+                        user_closed = true;
+                        Recorder::record(&mut recorder, format_args!("close"));
+                        suspension.apply(&mut metrics.audio, None, Some(false), |paused| {
+                            session.set_suspended(paused);
+                        });
+                        session.close();
+                    }
+
+                    window::Event::ForceClose => {
+                        user_force_closed = true;
+                        break 'run;
+                    }
+
+                    window::Event::AudioSuspended(sleeping) => {
+                        suspension.apply(&mut metrics.audio, Some(sleeping), None, |paused| {
+                            session.set_suspended(paused);
+                        });
+                    }
+
+                    window::Event::Paused(value) => {
+                        if value {
+                            sequencer.reset();
+                            keys.release_all();
+                        }
+                        suspension.apply(&mut metrics.audio, None, Some(value), |paused| {
+                            session.set_suspended(paused);
+                        });
+                    }
+
+                    window::Event::Volume(percent) => {
+                        metrics.audio.set_volume(percent);
+                    }
+                    window::Event::AudioDuck(ducked) => {
+                        metrics.audio.set_ducked(ducked);
+                    }
+                    window::Event::Disc(letter, image, reply) => {
+                        let _ = reply.send(session.change_disc(letter, &image));
+                    }
+                    window::Event::ReportSnapshot(reply) => {
+                        let snapshot = build_run_summary(
+                            options,
+                            &session,
+                            &metrics,
+                            None,
+                            None,
+                            false,
+                            false,
+                            true,
+                            dialogs_seen.len() as u32,
+                            session.milestones.elapsed_ms(),
+                            worker.is_none(),
+                        );
+                        let _ = reply.send(snapshot);
+                    }
+                    window::Event::Screenshot(path, reply) => {
+                        let saved = session
+                            .capture()
+                            .and_then(|()| super::save_frame(&path, session.frame()));
+                        let _ = reply.send(saved);
+                    }
+                    window::Event::SaveSnapshot(reply) => {
+                        let _ = reply.send(session.clone_save_journal());
+                    }
+                    window::Event::Repaint => {}
+                    window::Event::FocusLost => {
+                        sequencer.reset();
+                        keys.release_all();
+                        session.release_input();
+                    }
+                    window::Event::Menu(event) => {
+                        session.menu_event(event);
+                    }
+                    #[cfg(target_os = "macos")]
+                    window::Event::PopupMouseButtons { window, pressed } => {
+                        session.release_mouse_buttons(window, pressed)?;
+                        for key in [1, 2, 4] {
+                            if pressed & key == 0 && keys.get(key) != 0 {
+                                keys.set(key, false);
+                            }
+                        }
+                    }
+                    window::Event::Dialog(event) => {
+                        session.dialog_event(event);
+                    }
+                }
+            }
+            if native {
+                session.refresh_ui();
+            }
+            if let Some(controller) = control.as_mut() {
+                let commands = if metrics.gate.frozen() {
+                    controller.drain_frozen(true)
+                } else {
+                    controller.drain()
+                };
+                for command in commands {
+                    if let control::Command::AwaitFrame(spec) = command {
+                        let hold = spec.hold;
+                        let result = if !options.headless {
+                            Err("await-frame requires headless execution".into())
+                        } else if hold.is_some() && session.input_view().top == 0 {
+                            Err("await-frame hold has no guest target window".into())
+                        } else {
+                            metrics
+                                .gate
+                                .arm(spec, session.presented_frames(), Instant::now())
+                        };
+                        match result {
+                            Err(error) => control::acknowledge(Err(error)),
+                            Ok(()) => {
+                                if let Some(key) = hold {
+                                    keys.set(key, true);
+                                    session.input(0x100, key, 1)?;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let close = matches!(command, control::Command::Close);
+                    let result = match command {
+                        control::Command::Resume => {
+                            metrics.gate.resume(Instant::now()).map(|_| "resume".into())
+                        }
+                        control::Command::Report(path) => {
+                            session.capture()?;
+                            let snapshot = report(options, &session, &metrics, started, None);
+                            super::write_report(&path, &snapshot, &session.machine.cpu)
+                                .map(|_| format!("report {}", path.display()))
+                        }
+                        control::Command::ResetMetrics => {
+                            session.reset_metrics();
+                            let serial = session.presented_frames();
+                            metrics.performance.reset(serial);
+                            metrics.start_frame = serial;
+                            metrics.since = Instant::now();
+                            metrics.first_frame_seconds = None;
+                            Ok(format!("reset-metrics start_frame={serial}"))
+                        }
+                        command => answer(&mut session, command),
+                    };
+                    control::acknowledge(result);
+                    if close {
+                        suspension.apply(&mut metrics.audio, None, Some(false), |paused| {
+                            session.set_suspended(paused);
+                        });
+                        metrics.gate.close(Instant::now());
+                        close_at.get_or_insert_with(Instant::now);
+                        if let Some(worker) = worker.as_mut() {
+                            worker.hide();
+                        }
+                    }
+                }
+            }
+            if let Some(delay) = auto_delay {
+                auto.answer(delay, &mut session, Instant::now());
+            }
+            if let Some(completion) = observe_gate(&mut session, &mut metrics)? {
+                complete_gate(completion, &mut session, keys);
+            }
+            let reason = if options
+                .frames
+                .is_some_and(|frames| session.presented_frames() >= frames)
+            {
+                Some("frame_limit")
+            } else if options
+                .seconds
+                .is_some_and(|seconds| started.elapsed().as_secs_f64() >= seconds)
+            {
+                Some("time_limit")
+            } else if close_at.is_some_and(|at| at.elapsed() >= CLOSE_GRACE) {
+                Some("host_window_closed")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                outcome.reason = reason;
+                break;
+            }
+            if let Some(debugger) = debugger.as_mut() {
+                debugger.suspension(&suspension, metrics.gate.frozen());
+                debugger.serve(&DebugSession {
+                    session: &session,
+                    options,
+                    metrics: &metrics,
+                    started,
+                });
+            }
+            if suspension.paused || metrics.gate.frozen() {
+                #[cfg(target_os = "android")]
+                perf_hint.set_paused(true);
+                if metrics.gate.frozen() {
+                    metrics.audio.set_suspended(true);
+                }
+                if !control.as_ref().is_some_and(control::Control::has_pending) {
+                    let wait = if metrics.gate.frozen() {
+                        let limit = options.seconds.map(|seconds| {
+                            Duration::from_secs_f64(seconds).saturating_sub(started.elapsed())
+                        });
+                        let closing = close_at.map(|at| CLOSE_GRACE.saturating_sub(at.elapsed()));
+                        match (limit, closing) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        }
+                    } else {
+                        None
+                    };
+                    wake.wait(wait).map_err(|e| e.to_string())?;
+                }
+                continue;
+            }
+            #[cfg(target_os = "android")]
+            {
+                perf_hint.set_paused(false);
+                if perf_hint.refresh_threads() {
+                    metrics.performance.execution_scheduling = Some(super::execution_scheduling(
+                        execution_thread.applied(),
+                        perf_hint.is_active(),
+                        perf_hint.thread_count(),
+                    ));
+                }
+            }
+            metrics.audio.set_suspended(suspension.sleeping);
+            metrics.audio.update();
+            let run_before = session.control_metrics().run_time;
+            let now = Instant::now();
+            let mut slice = metrics.gate.remaining(now).unwrap_or(SLICE).min(SLICE);
+            if let Some(wait) = sequencer.next_wait(now) {
+                slice = slice.min(wait);
+            }
+            let deadline = now + slice;
+            let stop =
+                if metrics.gate.pending() || options.frames.is_some() || sequencer.has_pending() {
+                    session.run_ui(deadline)
+                } else {
+                    session.run(deadline)
+                };
+            if let Some(controller) = control.as_mut() {
+                controller.after_guest_step(!wake.frontend_pending());
+            }
+            let serial = session.presented_frames();
+            if let Some(debugger) = debugger.as_mut() {
+                debugger.after_step(
+                    session.control_metrics().run_time - run_before,
+                    serial,
+                    &DebugSession {
+                        session: &session,
+                        options,
+                        metrics: &metrics,
+                        started,
+                    },
+                );
+            }
+            let step_active = session.control_metrics().run_time - run_before;
+            metrics.performance.step(step_active, serial);
+            if serial > metrics.start_frame && metrics.first_frame_seconds.is_none() {
+                metrics.first_frame_seconds = Some(metrics.since.elapsed().as_secs_f64());
+            }
+            if let Some(completion) = observe_gate(&mut session, &mut metrics)? {
+                complete_gate(completion, &mut session, keys);
+            }
+            match stop {
+                Stop::Paused => {}
+                Stop::Exited(code) => {
+                    outcome.reason = "guest_exit";
+                    outcome.exit_code = Some(code);
+                    break;
+                }
+                Stop::Failed(error) => return Err(error),
+            }
+            if text_log.is_some() {
+                super::text_log::TextLog::write(
+                    &mut text_log,
+                    session.take_text_records(),
+                    session.window_planes(),
+                );
+            }
+            for url in session.take_links() {
+                match worker.as_mut() {
+                    Some(worker) => worker.open_link(url),
+                    None => eprintln!("wine: open {url}"),
+                }
+            }
+            if let Some(worker) = worker.as_mut() {
+                let bar = session.menu_bar();
+                if worker.needs_menu(bar.key) {
+                    worker.publish_menu(bar);
+                }
+                let dialogs = session.dialogs();
+                for dialog in &dialogs.dialogs {
+                    dialogs_seen.insert(dialog.target.hwnd);
+                }
+                worker.publish_dialogs(dialogs);
+                // A guest minimizing itself (a boss key) minimizes the host
+                // window; restoring that window restores the guest.
+                let now_minimized = session.minimized();
+                if now_minimized && !minimized {
+                    worker.minimize();
+                }
+                minimized = now_minimized;
+            }
+        }
+        Ok(())
+    })();
+    #[cfg(target_os = "android")]
+    session.machine.sys.set_frame_observer(None);
+    let ended = session.milestones.elapsed_ms();
+    if let Err(error) = result {
+        outcome.reason = "guest_failure";
+        outcome.failure = Some(error);
+    }
+    if let Some(completion) = metrics.gate.abort(
+        "guest stopped before target",
+        session.presented_frames(),
+        Instant::now(),
+    ) {
+        complete_gate(completion, &mut session, keys);
+    }
+    if text_log.is_some() {
+        super::text_log::TextLog::write(
+            &mut text_log,
+            session.take_text_records(),
+            session.window_planes(),
+        );
+    }
+    session.machine.sys.trace.flush();
+    session
+        .machine
+        .sys
+        .schedule_trace
+        .flush()
+        .map_err(|e| RunError::from_message(e.to_string(), started.elapsed()))?;
+    if let Err(error) = session.machine.cpu.persist() {
+        eprintln!("warning: {error}");
+    }
+    if needs_exit_capture(options, session.presented_frames()) {
+        outcome.screenshot_error = session.capture().err();
+    }
+    if outcome.screenshot_error.is_none() {
+        outcome.screenshot_error = options
+            .screenshot
+            .as_ref()
+            .and_then(|path| save_frame(path, session.frame()).err());
+    }
+    if let Some(path) = &options.report {
+        let snapshot = report(options, &session, &metrics, started, Some(&outcome));
+        super::write_report(path, &snapshot, &session.machine.cpu)
+            .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    }
+    options
+        .write_profiles(&session.machine)
+        .map_err(|e| RunError::from_message(e, started.elapsed()))?;
+    if let Some(error) = &outcome.failure {
+        eprintln!("wine: {error}");
+    }
+    let code = if outcome.failure.is_some() {
+        1
+    } else {
+        outcome.exit_code.unwrap_or(0) as u8
+    };
+    let missing_dll = if outcome.exit_code == Some(STATUS_DLL_NOT_FOUND) {
+        session.missing_import()
+    } else if !user_closed
+        && !user_force_closed
+        && metrics.performance.run_frames == 0
+        && outcome.failure.is_none()
+        && outcome.exit_code.is_some_and(|code| code != 0)
+        && session.missing_dotnet_runtime(outcome.exit_code)
+    {
+        Some("mscoree.dll".to_owned())
+    } else {
+        None
+    };
+    let summary = build_run_summary(
+        options,
+        &session,
+        &metrics,
+        Some(&outcome),
+        missing_dll.as_deref(),
+        user_closed,
+        user_force_closed,
+        false,
+        dialogs_seen.len() as u32,
+        ended,
+        worker.is_none(),
+    );
+    if let Some(error) = outcome.screenshot_error {
+        let saves = session.save_snapshot();
+        return Err(RunError::new(error, summary).with_saves(saves));
+    }
+    if let Some(module) = missing_dll {
+        let saves = session.save_snapshot();
+        return Err(RunError::new(format!("{MISSING_DLL}{module}"), summary).with_saves(saves));
+    }
+    Ok((code, session, summary))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_run_summary(
+    options: &Options,
+    session: &Session,
+    metrics: &Metrics,
+    outcome: Option<&Outcome>,
+    missing_dll: Option<&str>,
+    user_closed: bool,
+    user_force_closed: bool,
+    is_live_snapshot: bool,
+    dialogs_shown: u32,
+    ended: u64,
+    headless: bool,
+) -> adv_report::RunSummary {
+    session.sync_api_diagnostics();
+    let process = session.failed_process.unwrap_or(session.machine.sys.pid);
+    let mut crash = None;
+    let mut failure = None;
+    if let Some(outcome) = outcome {
+        session.debug_processes(|machine| {
+            if machine.sys.pid == process {
+                failure = super::report_machine_failure(
+                    machine,
+                    outcome.failure.as_deref(),
+                    outcome.exit_code,
+                    missing_dll,
+                    &session.stub_gaps.borrow(),
+                    Duration::from_millis(ended),
+                );
+                // Never infer a crash from a nonzero exit, loss of the host, or
+                // a previous first-chance fault that the guest may have handled.
+                if options.program.is_none()
+                    && !user_closed
+                    && !user_force_closed
+                    && !is_live_snapshot
+                {
+                    use adv_report::CrashOrigin;
+                    use adv_runtime::wine::session::{Postmortem, Record};
+                    if machine.ext.try_get::<Postmortem>().is_some() {
+                        crash = Some(CrashOrigin::Winedbg);
+                    } else if process == session.main_process
+                        && (machine.ext.try_get::<Record>().is_some()
+                            || outcome
+                                .failure
+                                .as_deref()
+                                .is_some_and(|s| s.contains("unhandled CPU")))
+                    {
+                        crash = Some(CrashOrigin::Main);
+                    }
+                }
+            }
+        });
+    }
+    let stop = if is_live_snapshot {
+        adv_report::StopReason::LiveSnapshot
+    } else if user_force_closed {
+        adv_report::StopReason::UserForceClose
+    } else if failure
+        .as_ref()
+        .is_some_and(|f| f.kind == adv_report::FailureKind::HostPanic)
+    {
+        adv_report::StopReason::Panic
+    } else if outcome.is_some_and(|o| o.failure.is_some()) {
+        if failure
+            .as_ref()
+            .is_some_and(|f| f.kind == adv_report::FailureKind::HostError)
+        {
+            adv_report::StopReason::HostError
+        } else {
+            adv_report::StopReason::GuestFailure
+        }
+    } else if user_closed || outcome.is_some_and(|o| o.reason == "host_window_closed") {
+        adv_report::StopReason::UserClose
+    } else {
+        adv_report::StopReason::GuestExit
+    };
+    let present_size = {
+        let frame = session.frame();
+        (frame.width > 0 && frame.height > 0).then_some([frame.width, frame.height])
+    };
+    let last_frame = metrics
+        .performance
+        .run_last_frame
+        .map(|at| at.duration_since(session.milestones.started).as_millis() as u64);
+    let frames = metrics.performance.run_frames;
+    let should_capture_hang = is_live_snapshot
+        || crash.is_some()
+        || user_force_closed
+        || (frames == 0 && ended >= 5_000)
+        || last_frame.is_some_and(|lf| ended.saturating_sub(lf) >= 5_000);
+    let hang = should_capture_hang.then(|| {
+        let control = session.control_metrics();
+        let total = control.run_time + control.wait_time;
+        let idle_wait_pct = (!total.is_zero())
+            .then(|| ((control.wait_time.as_secs_f64() / total.as_secs_f64()) * 100.0).round())
+            .map(|pct| pct.clamp(0.0, 100.0) as u8);
+        let threads = session
+            .collect_thread_snapshots(adv_report::MAX_HANG_THREADS)
+            .into_iter()
+            .map(|t| adv_report::ThreadSnapshot {
+                tid: t.tid,
+                state: t.state.to_owned(),
+                blocked_api: t
+                    .blocked_api
+                    .filter(|api| adv_report::api_name(api) || adv_report::is_safe_token(api, 96)),
+                stack: t
+                    .stack
+                    .into_iter()
+                    .take(6)
+                    .map(|addr| super::anonymize_site(&session.machine, addr))
+                    .collect(),
+            })
+            .collect();
+        let top_boundaries = session
+            .boundaries()
+            .top_entries(adv_report::MAX_HANG_BOUNDARIES)
+            .into_iter()
+            .filter(|(_, name, _, _)| adv_report::is_safe_token(name, 96))
+            .map(|(kind, name, calls, host_ms)| adv_report::BoundaryStat {
+                kind: kind.to_owned(),
+                name,
+                calls,
+                host_ms,
+            })
+            .collect();
+        adv_report::HangSnapshot {
+            exec_thread_responsive: true,
+            idle_wait_pct,
+            threads,
+            top_boundaries,
+        }
+    });
+
+    let raw = session.collect_diagnostics_raw();
+    let warnings: Vec<_> = raw
+        .warnings
+        .into_iter()
+        .filter_map(|(api, reason, count)| {
+            let api_ok = adv_report::api_name(&api) || adv_report::is_safe_token(&api, 96);
+            let reason = super::sanitize_diag_reason(&reason, 140)?;
+            api_ok.then_some(adv_report::WarningStat { api, reason, count })
+        })
+        .take(adv_report::MAX_DIAG_ENTRIES)
+        .collect();
+    let rejected_probes: Vec<_> = raw
+        .rejected_probes
+        .into_iter()
+        .filter_map(|(api, detail, count)| {
+            let api_ok = adv_report::api_name(&api) || adv_report::is_safe_token(&api, 96);
+            let detail = super::sanitize_diag_reason(&detail, 120)?;
+            api_ok.then_some(adv_report::ProbeRejection { api, detail, count })
+        })
+        .take(adv_report::MAX_PROBE_ENTRIES)
+        .collect();
+    let wine_errors: Vec<_> = raw
+        .wine_errors
+        .into_iter()
+        .filter(|(level, channel, func, _)| {
+            matches!(level.as_str(), "err" | "fixme")
+                && adv_report::is_safe_token(channel, 32)
+                && adv_report::is_safe_token(func, 64)
+        })
+        .take(adv_report::MAX_DIAG_ENTRIES)
+        .map(|(level, channel, func, count)| adv_report::WineLogStat {
+            level,
+            channel,
+            func,
+            count,
+        })
+        .collect();
+    let hooked_exports: Vec<_> = raw
+        .hooked_exports
+        .into_iter()
+        .filter(|(api, form)| adv_report::api_name(api) && adv_report::is_safe_token(form, 32))
+        .take(adv_report::MAX_DIAG_ENTRIES)
+        .map(|(api, form)| adv_report::HookedExport {
+            api,
+            form: form.to_owned(),
+        })
+        .collect();
+    let exceptions_seen: Vec<_> = raw
+        .exceptions_seen
+        .into_iter()
+        .take(adv_report::MAX_PROBE_ENTRIES)
+        .map(|(code, count, last_pc)| adv_report::ExceptionStat {
+            code: format!("{code:#010x}"),
+            count,
+            last_pc: (last_pc != 0).then(|| super::anonymize_site(&session.machine, last_pc)),
+        })
+        .collect();
+    #[cfg(feature = "gpu")]
+    let (d3d9_draws, d3d9_readback_kb) = adv_runtime::d3d9_counters(&session.machine.ext)
+        .map_or((0, 0), |c| (c.gpu_draws, c.readback_bytes / 1024));
+    #[cfg(not(feature = "gpu"))]
+    let (d3d9_draws, d3d9_readback_kb) = (0u64, 0u64);
+    let graphics_diag = (!raw.graphics_fronts.is_empty() || d3d9_draws > 0 || d3d9_readback_kb > 0)
+        .then(|| adv_report::GraphicsDiag {
+            fronts: raw
+                .graphics_fronts
+                .into_iter()
+                .take(8)
+                .map(str::to_owned)
+                .collect(),
+            d3d9_draws,
+            d3d9_readback_kb,
+        });
+    let dsound_failures: std::collections::BTreeMap<String, u64> = session
+        .directsound_create_failures()
+        .into_iter()
+        .filter(|(k, _)| adv_report::is_safe_token(k, 64))
+        .take(adv_report::MAX_PROBE_ENTRIES)
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    let audio_video_diag = (!raw.audio_fronts.is_empty()
+        || !raw.video_fronts.is_empty()
+        || !dsound_failures.is_empty())
+    .then(|| adv_report::AudioVideoDiag {
+        audio_fronts: raw
+            .audio_fronts
+            .into_iter()
+            .take(8)
+            .map(str::to_owned)
+            .collect(),
+        video_fronts: raw
+            .video_fronts
+            .into_iter()
+            .take(8)
+            .map(str::to_owned)
+            .collect(),
+        dsound_create_failures: dsound_failures,
+    });
+    let mut missing_standard: Vec<String> = raw
+        .font_events
+        .missing_faces
+        .iter()
+        .filter_map(|face| adv_report::canonical_standard_font(face).map(str::to_owned))
+        .collect();
+    missing_standard.sort();
+    missing_standard.dedup();
+    missing_standard.truncate(adv_report::MAX_PROBE_ENTRIES);
+    let font_diag = (!missing_standard.is_empty()
+        || raw.font_events.substitutions > 0
+        || !raw.font_events.charsets.is_empty()
+        || !raw.font_events.gdi_codepages.is_empty())
+    .then(|| adv_report::FontDiag {
+        missing_standard,
+        substitutions: raw.font_events.substitutions,
+        charsets: raw
+            .font_events
+            .charsets
+            .into_iter()
+            .take(adv_report::MAX_PROBE_ENTRIES)
+            .collect(),
+        gdi_codepages: raw.font_events.gdi_codepages.into_iter().take(8).collect(),
+    });
+    let (top_level, visible, live_dialogs) = raw.windows;
+    let windows_diag =
+        (top_level > 0 || visible > 0 || live_dialogs > 0).then_some(adv_report::WindowDiag {
+            top_level,
+            visible,
+            dialogs: live_dialogs,
+        });
+    let host_panics = if failure
+        .as_ref()
+        .is_some_and(|f| f.kind == adv_report::FailureKind::HostPanic)
+    {
+        Vec::new()
+    } else {
+        super::panic_report::session_panics()
+    };
+    let diagnostics = adv_report::Diagnostics {
+        warnings,
+        rejected_probes,
+        wine_errors,
+        hooked_exports,
+        exceptions_seen,
+        graphics: graphics_diag,
+        audio_video: audio_video_diag,
+        fonts: font_diag,
+        windows: windows_diag,
+        host_panics,
+    };
+    let diagnostics = (!diagnostics.is_empty()).then_some(diagnostics);
+
+    let mut perf = adv_report::Perf::from_samples(metrics.performance.frame_samples());
+    if let Some(perf) = &mut perf {
+        let counters = session.debug_counters();
+        let forms = &counters[3..8];
+        let total: u64 = forms.iter().sum();
+        if total > 0 {
+            let pct = |n: u64| {
+                ((n as f64 / total as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8
+            };
+            perf.cpu_share = Some(adv_report::CpuShare {
+                translated_pct: pct(forms[0]),
+                apply_pct: pct(forms[1]),
+                interpret_pct: pct(forms[2]),
+                interpreter_pct: pct(forms[3]),
+                rep_pct: pct(forms[4]),
+            });
+        }
+        perf.top_cliffs = raw
+            .top_cliffs
+            .into_iter()
+            .filter_map(|(name, count)| {
+                let name = super::sanitize_diag_reason(&name, 64)?;
+                Some(adv_report::CliffStat { name, count })
+            })
+            .take(adv_report::MAX_CLIFF_ENTRIES)
+            .collect();
+        perf.peak_heap_mb = crate::heap::usage().map(|(_, peak)| (peak / (1024 * 1024)) as u32);
+    }
+
+    let adapter = session
+        .machine
+        .ext
+        .get::<adv_device::surface::SurfaceStore>()
+        .device()
+        .adapter_identity();
+    adv_report::RunSummary {
+        run: Some(adv_report::RunInfo {
+            jit: options.jit,
+            stop,
+            exit_code: outcome.and_then(|o| o.exit_code).map(|c| format!("{c:#x}")),
+            processes: session.processes_spawned,
+            failed_is_child: failure.is_some() && process != session.main_process,
+            crash,
+            dialogs_shown,
+            present_size,
+        }),
+        failure,
+        hang,
+        diagnostics,
+        graphics: Some(adv_report::Graphics {
+            api: if adapter.api == "metal" {
+                adv_report::GraphicsApi::Metal
+            } else {
+                adv_report::GraphicsApi::Vulkan
+            },
+            name: adapter.name,
+            vendor: adapter.vendor,
+            device: adapter.device,
+            driver: adapter.driver,
+            tier: adapter.tier,
+        }),
+        settings: headless.then(|| super::report_settings(options, None, None)),
+        api_gaps: adv_report::ApiGaps::new(session.stub_gaps.borrow().called.iter().cloned(), []),
+        perf,
+        timeline: Some(adv_report::Timeline {
+            window: session.milestones.window.get().copied(),
+            frame: metrics
+                .performance
+                .run_first_frame
+                .map(|at| at.duration_since(session.milestones.started).as_millis() as u64),
+            audio: session.milestones.audio.get().copied(),
+            video: session.milestones.video.get().copied(),
+            input: session.milestones.input.get().copied(),
+            frames,
+            last_frame,
+            end: ended,
+        }),
+    }
+}
+
+/// Only read back the latest GPU frame on exit when a consumer actually uses
+/// its pixels (screenshot file or JSON report checksum/dimensions).
+fn needs_exit_capture(options: &Options, presented_frames: u64) -> bool {
+    presented_frames > 0 && (options.screenshot.is_some() || options.report.is_some())
+}
+
+fn position(x: i16, y: i16) -> u32 {
+    u32::from(x as u16) | u32::from(y as u16) << 16
+}
+
+/// One control command against the session.
+fn answer(session: &mut Session, command: control::Command) -> Result<String, String> {
+    use control::Command;
+    let targeted = |session: &Session| session.input_view().top != 0;
+    let post = |session: &mut Session, message, wparam, lparam| {
+        targeted(session) && session.input(message, wparam, lparam).is_ok()
+    };
+    match command {
+        Command::Click(x, y) => {
+            let at = position(x, y);
+            let posted = [(0x200, 0), (0x201, 1), (0x202, 0)]
+                .into_iter()
+                .filter(|&(message, wparam)| post(session, message, wparam, at))
+                .count();
+            if posted == 3 {
+                Ok(format!("click {x} {y}"))
+            } else {
+                Err("click has no guest target window".into())
+            }
+        }
+        Command::MouseDown(x, y)
+        | Command::MouseUp(x, y)
+        | Command::RightMouseDown(x, y)
+        | Command::RightMouseUp(x, y) => {
+            let right = matches!(
+                command,
+                Command::RightMouseDown(..) | Command::RightMouseUp(..)
+            );
+            let pressed = matches!(
+                command,
+                Command::MouseDown(..) | Command::RightMouseDown(..)
+            );
+            let buttons = match (pressed, right) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            };
+            let message = match (right, pressed) {
+                (false, true) => 0x201,
+                (false, false) => 0x202,
+                (true, true) => 0x204,
+                (true, false) => 0x205,
+            };
+            let at = position(x, y);
+            if post(session, 0x200, buttons, at) && post(session, message, buttons, at) {
+                Ok(format!(
+                    "{}mouse-{} {x} {y}",
+                    if right { "right-" } else { "" },
+                    if pressed { "down" } else { "up" }
+                ))
+            } else {
+                Err("mouse button has no guest target window".into())
+            }
+        }
+        Command::Move(x, y) => {
+            if post(session, 0x200, 0, position(x, y)) {
+                Ok(format!("move {x} {y}"))
+            } else {
+                Err("mouse move has no guest target window".into())
+            }
+        }
+        Command::Key(key) => {
+            if post(session, 0x100, key, 1) && post(session, 0x101, key, 0xc000_0001) {
+                Ok(format!("key {key}"))
+            } else {
+                Err("key has no guest target window".into())
+            }
+        }
+        Command::KeyDown(key) | Command::KeyUp(key) => {
+            let pressed = matches!(command, Command::KeyDown(_));
+            let (message, lparam) = if pressed {
+                (0x100, 1)
+            } else {
+                (0x101, 0xc000_0001)
+            };
+            if post(session, message, key, lparam) {
+                Ok(format!("key-{} {key}", if pressed { "down" } else { "up" }))
+            } else {
+                Err("key has no guest target window".into())
+            }
+        }
+        Command::Input(message, wparam, lparam) => session
+            .input_at(adv_runtime::Pointer::Frame, message, wparam, lparam)
+            .map(|()| format!("input {message:#x}")),
+        Command::WindowInput(window, message, wparam, lparam) => session
+            .input_at(
+                adv_runtime::Pointer::Window(window),
+                message,
+                wparam,
+                lparam,
+            )
+            .map(|()| format!("window-input {window:#x} {message:#x}")),
+        Command::Text(text) => {
+            let typed = session.text(&text);
+            let total = text.chars().count();
+            if typed == total {
+                Ok(format!("text {typed}"))
+            } else {
+                Err(format!("text posted {typed} of {total} characters"))
+            }
+        }
+        Command::Activate(active) => {
+            if session.activate(active) {
+                Ok(format!("activate {}", u8::from(active)))
+            } else {
+                Err("activation has no guest target window".into())
+            }
+        }
+        Command::Windows => {
+            let view = session.input_view();
+            Ok(format!(
+                "windows {{\"frames\": {}, \"top\": {}, \"focus\": {}, \"active\": {}, \"capture\": {}, \"windows\": [{}]}}",
+                session.presented_frames(),
+                view.top,
+                view.focus,
+                view.active,
+                view.capture,
+                view.windows
+                    .iter()
+                    .map(window_json)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        }
+        Command::Hit(x, y) => Ok(format!(
+            "hit {}",
+            session
+                .window_at(x.into(), y.into())
+                .map_or_else(|| "null".into(), |window| window_json(&window))
+        )),
+        Command::Dialogs => Ok(format!(
+            "dialogs {}",
+            json(&format!("{:?}", session.dialogs()))
+        )),
+        Command::Dialog(id) | Command::DialogTrack(id, _) => {
+            let set = session.dialogs();
+            let found: Vec<_> = usable(&set)
+                .flat_map(|dialog| dialog.controls.iter())
+                .filter(|control| control.target.id == id && control.visible && control.enabled)
+                .map(|control| control.target)
+                .collect();
+            let event = match command {
+                Command::DialogTrack(_, value) => found.first().map(|&target| DialogEvent::Track {
+                    target,
+                    value,
+                    code: 4,
+                }),
+                _ => found.first().map(|&target| DialogEvent::Click(target)),
+            };
+            match event {
+                Some(event) if found.len() == 1 && session.dialog_event(event.clone()) => {
+                    Ok(format!("dialog {id}"))
+                }
+                _ => Err(format!(
+                    "dialog control {id} is missing, ambiguous or disabled"
+                )),
+            }
+        }
+        Command::DialogClose => {
+            let set = session.dialogs();
+            let found: Vec<_> = usable(&set).map(|dialog| dialog.target).collect();
+            if found.len() == 1 && session.dialog_event(DialogEvent::Close(found[0])) {
+                Ok("dialog-close".into())
+            } else {
+                Err("dialog-close requires one visible enabled dialog".into())
+            }
+        }
+        Command::Menus => {
+            fn visit(items: &[adv_runtime::MenuItem], path: &str, rows: &mut Vec<String>) {
+                for item in items {
+                    let label = format!("{path}/{}", String::from_utf16_lossy(&item.text));
+                    if item.children.is_empty() {
+                        rows.push(format!("{}:{}:{}", item.command.id, item.flags, label));
+                    } else {
+                        visit(&item.children, &label, rows);
+                    }
+                }
+            }
+            let bar = session.menu_bar();
+            let mut rows = Vec::new();
+            visit(&bar.items, "", &mut rows);
+            Ok(format!(
+                "menus enabled={} {}",
+                bar.key.enabled,
+                json(&rows.join(" | "))
+            ))
+        }
+        Command::Menu(id) => {
+            fn find(
+                items: &[adv_runtime::MenuItem],
+                id: u32,
+                found: &mut Vec<adv_runtime::MenuCommand>,
+            ) {
+                for item in items {
+                    if item.children.is_empty() && item.command.id == id {
+                        found.push(item.command);
+                    }
+                    find(&item.children, id, found);
+                }
+            }
+            let mut found = Vec::new();
+            find(&session.menu_bar().items, id, &mut found);
+            if found.len() == 1 && session.menu_event(adv_runtime::MenuEvent::Command(found[0])) {
+                Ok(format!("menu {id}"))
+            } else {
+                Err(format!(
+                    "menu {id} is missing, ambiguous, detached or disabled"
+                ))
+            }
+        }
+        Command::Capture(path) => {
+            session.capture()?;
+            save_frame(&path, session.frame()).map(|_| format!("capture {}", path.display()))
+        }
+        Command::Close => {
+            session.close();
+            Ok("close".into())
+        }
+        Command::Error(error) => Err(error),
+        Command::Memory(address, len) => session.inspect_memory(address, len).map(|bytes| {
+            let hex = bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            format!("memory {address:#010x} {hex}")
+        }),
+        Command::Report(_) | Command::ResetMetrics | Command::AwaitFrame(_) | Command::Resume => {
+            unreachable!("run-loop command")
+        }
+    }
+}
+
+fn usable(set: &DialogSet) -> impl Iterator<Item = &adv_runtime::DialogWindow> {
+    set.dialogs
+        .iter()
+        .filter(|dialog| dialog.visible && dialog.enabled)
+}
+
+#[cfg(test)]
+mod exit_capture_tests {
+    use super::{Options, needs_exit_capture};
+    use std::path::PathBuf;
+
+    #[test]
+    fn exit_capture_runs_only_when_screenshot_or_report_needs_frame() {
+        let mut options = Options::new(PathBuf::from("game.exe"), PathBuf::from("data"));
+        // Normal launcher runs have neither --screenshot nor --report: zero GPU readback on exit.
+        assert!(!needs_exit_capture(&options, 0));
+        assert!(!needs_exit_capture(&options, 120));
+
+        // --screenshot requires a capture once at least one frame has been presented.
+        options.screenshot = Some(PathBuf::from("out.png"));
+        assert!(!needs_exit_capture(&options, 0));
+        assert!(needs_exit_capture(&options, 1));
+
+        // --report reads frame dimensions and checksum, so it captures when frames were presented.
+        options.screenshot = None;
+        options.report = Some(PathBuf::from("report.json"));
+        assert!(!needs_exit_capture(&options, 0));
+        assert!(needs_exit_capture(&options, 5));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[allow(dead_code)]
+    mod wine {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../adv-nt/tests/common/wine.rs"
+        ));
+    }
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    use std::process::{Command, Stdio};
+
+    // spec: REPORT-GAP-1, REPORT-FAIL-1, REPORT-TIME-1, REPORT-SITE-1
+    #[test]
+    fn report_wine_stubs_locate_the_failure() {
+        let _guard = crate::panic_report::test_guard();
+        let Some(wine::Wine { dist, probes }) = wine::wine() else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("adv-report-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut environment = WineHost::default();
+        for (probe, api) in [
+            ("report_stub.exe", Some("advapi32.dll!CredProfileLoaded")),
+            (
+                "report_syscall_stub.exe",
+                Some("ntdll!NtApphelpCacheControl"),
+            ),
+            ("report_child_fault.exe", None),
+        ] {
+            let exe = probes.join(probe);
+            let mut options = Options::new(exe.clone(), root.join("data"));
+            options.headless = true;
+            options.codepage = Some(1252);
+            options.wine_prefix = Some(root.join("prefix"));
+            options.seconds = Some(20.0);
+            let wake = WakeEvent::new().unwrap();
+            let mut background = adv_sync::background::Builder::new(wake.clone()).unwrap();
+            let sender = background
+                .sender_with_capacity_wake(8, 8, wake.clone())
+                .unwrap();
+            let mut service = background.start().unwrap();
+            let keys = Arc::new(KeyState::default());
+            let host = Host {
+                capture: None,
+                background: sender.into_local(),
+                gpu: None,
+                pacer: None,
+            };
+            let session =
+                start(&mut environment, &options, &dist, wake.clone(), &keys, host).unwrap();
+            let (_, session, summary) =
+                drive(&options, session, None, &keys, &wake, None, Instant::now()).unwrap();
+            service.shutdown();
+            let failure = summary.failure.as_ref().unwrap();
+            if let Some(api) = api {
+                let gaps = summary.api_gaps.as_ref().unwrap();
+                let mut expected = vec!["example.dll!Missing", api];
+                expected.sort_unstable();
+                assert_eq!(gaps.called, expected);
+                assert!(gaps.imported.is_empty());
+                assert_eq!(failure.kind, adv_report::FailureKind::Api);
+                assert_eq!(failure.api.as_deref(), Some(api));
+                let metrics = Metrics::new(super::super::audio::AudioOutput::from_stream(
+                    false,
+                    true,
+                    session.audio_stream(),
+                ));
+                let debug = DebugSession {
+                    session: &session,
+                    options: &options,
+                    metrics: &metrics,
+                    started: Instant::now(),
+                };
+                assert_eq!(debug.api_gaps_report(), gaps.called.join("\n"));
+            } else {
+                assert_ne!(session.failed_process, Some(session.machine.sys.pid));
+                assert_eq!(failure.kind, adv_report::FailureKind::Cpu);
+                assert!(
+                    failure
+                        .cpu_fault
+                        .as_ref()
+                        .unwrap()
+                        .starts_with("exception 0xc000001d at exe+0x"),
+                    "{failure:?}"
+                );
+                assert!(summary.api_gaps.is_none());
+            }
+            assert_eq!(summary.timeline.as_ref().unwrap().frames, 0);
+            let settings = summary.settings.as_ref().unwrap();
+            assert_eq!(
+                (settings.upscaler, settings.scaling, settings.fast_forward),
+                (None, None, None)
+            );
+            let report = adv_report::Report {
+                schema: adv_report::SCHEMA.into(),
+                dedupe_key: adv_report::dedupe_key(
+                    &[1; 32],
+                    &adv_report::Game::identify(&exe, 1252).unwrap().exe_sha256,
+                ),
+                app: adv_report::App {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    build: env!("ADV_SHELL_BUILD").into(),
+                    channel: "test".into(),
+                },
+                platform: adv_report::Platform::current(
+                    summary.graphics.clone().unwrap(),
+                    summary.settings.clone().unwrap(),
+                ),
+                game: adv_report::Game::identify(&exe, 1252).unwrap(),
+                title: None,
+                outcome: adv_report::Outcome::Failed,
+                issues: vec![adv_report::Issue::Crash],
+                perf_issues: None,
+                note: None,
+                run: summary.run,
+                failure: summary.failure,
+                hang: summary.hang,
+                diagnostics: summary.diagnostics,
+                perf: summary.perf,
+                api_gaps: summary.api_gaps,
+                timeline: summary.timeline,
+            };
+            let json = adv_report::to_json(&report).unwrap();
+            println!("{json}");
+        }
+        drop(environment);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // spec: WINE-UI-5, WINE-SES-7
+    #[test]
+    #[ignore = "subprocess entry for execution limit reports"]
+    fn limits_child() {
+        let root = std::env::current_dir().unwrap();
+        let dist = wine::dist().unwrap();
+        let frames = root.join("frames").exists();
+        let mut options = Options::new(
+            root.join(if frames { "d3d9.exe" } else { "popup_menu.exe" }),
+            root.join("data"),
+        );
+        options.headless = true;
+        options.codepage = Some(1252);
+        options.wine_prefix = Some(root.join("prefix"));
+        options.frames = frames.then_some(1);
+        options.headless_gpu = frames;
+        options.seconds = Some(if frames { 20. } else { 0.1 });
+        options.report = Some(root.join("final.json"));
+        options.screenshot = frames.then(|| root.join("final.png"));
+        if root.join("failure").exists() {
+            let wake = WakeEvent::new().unwrap();
+            let mut background = adv_sync::background::Builder::new(wake.clone()).unwrap();
+            let sender = background
+                .sender_with_capacity_wake(8, 8, wake.clone())
+                .unwrap();
+            let mut service = background.start().unwrap();
+            let keys = Arc::new(KeyState::default());
+            let host = Host {
+                background: sender.into_local(),
+
+                capture: None,
+                gpu: None,
+
+                pacer: None,
+            };
+            let mut session = start(
+                &mut WineHost::default(),
+                &options,
+                &dist,
+                wake.clone(),
+                &keys,
+                host,
+            )
+            .unwrap();
+            session.machine.set_execution_budget(Some(Duration::ZERO));
+            let (code, _, summary) =
+                drive(&options, session, None, &keys, &wake, None, Instant::now()).unwrap();
+            assert_eq!(code, 1);
+            assert!(summary.failure.is_some());
+            service.shutdown();
+        } else {
+            assert_eq!(run(&options, &dist).unwrap(), 0);
+        }
+    }
+
+    // spec: WINE-UI-5, WINE-SES-7
+    #[test]
+    fn final_reports_cover_limits_and_failure() {
+        let Some(wine::Wine { dist: _, probes }) = wine::wine() else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("adv-wine-limits-{}", std::process::id()));
+        for mode in ["time", "frames", "failure"] {
+            let frames = mode == "frames";
+            let directory = root.join(mode);
+            std::fs::create_dir_all(&directory).unwrap();
+            if frames {
+                std::fs::write(directory.join("frames"), "1").unwrap();
+            } else if mode == "failure" {
+                std::fs::write(directory.join("failure"), "1").unwrap();
+            }
+            let exe = if frames { "d3d9.exe" } else { "popup_menu.exe" };
+            std::fs::copy(Path::new(&probes).join(exe), directory.join(exe)).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "wine::tests::limits_child",
+                    "--nocapture",
+                ])
+                .current_dir(&directory)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report = std::fs::read_to_string(directory.join("final.json")).unwrap();
+            let reason = match mode {
+                "frames" => "frame_limit",
+                "failure" => "guest_failure",
+                _ => "time_limit",
+            };
+            assert!(
+                report.contains(&format!("\"stop_reason\": \"{reason}\"")),
+                "{report}"
+            );
+            assert!(report.contains("\"guest_exit_code\": null"), "{report}");
+            assert!(
+                report.contains("\"pcm\": {\"queued_blocks\": ")
+                    && report.contains("\"missing_output_frames\": 0,"),
+                "{report}"
+            );
+            if frames {
+                assert!(report.contains("\"frames\": 1,"), "{report}");
+            }
+            if frames {
+                assert!(
+                    std::fs::metadata(directory.join("final.png"))
+                        .unwrap()
+                        .len()
+                        > 0
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // spec: WINE-UI-1, WINE-UI-2, WINE-UI-3, WINE-UI-4, WINE-UI-5, WINE-UI-6, WINE-SES-7
+    #[test]
+    #[ignore = "subprocess entry for the headless control test"]
+    fn headless_control_child() {
+        let root = std::env::current_dir().unwrap();
+        let dist = wine::dist().unwrap();
+        let mut options = Options::new(root.join("popup_menu.exe"), root.join("data"));
+        options.wine = Some(dist.clone());
+        options.wine_prefix = Some(root.join("prefix"));
+        options.headless = true;
+        options.debug = true;
+        options.control_stdin = true;
+        options.codepage = Some(1252);
+        options.seconds = Some(60.);
+        options.report = Some(root.join("final.json"));
+        options.host_profile = Some(root.join("host.csv"));
+        options.schedule_profile = Some(root.join("schedule.tsv"));
+        options.profile = true;
+        assert_eq!(run(&options, Path::new(&dist)).unwrap(), 0);
+    }
+
+    // spec: WINE-UI-1, WINE-UI-2, WINE-UI-3, WINE-UI-4, WINE-UI-5, WINE-UI-6, WINE-SES-7
+    #[test]
+    fn headless_wine_control() {
+        let Some(wine::Wine {
+            dist: _dist,
+            probes,
+        }) = wine::wine()
+        else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("adv-wine-control-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::copy(
+            Path::new(&probes).join("popup_menu.exe"),
+            root.join("popup_menu.exe"),
+        )
+        .unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "wine::tests::headless_control_child",
+                "--nocapture",
+            ])
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                send.send(line.unwrap()).unwrap();
+            }
+        });
+        let mut transcript = String::new();
+        let mut next = || {
+            let line = receive
+                .recv_timeout(Duration::from_secs(90))
+                .expect("headless control output");
+            transcript.push_str(&line);
+            transcript.push('\n');
+            line
+        };
+        let address = loop {
+            let line = next();
+            if let Some(address) = line.strip_prefix("memory=") {
+                break address.to_owned();
+            }
+        };
+        let socket = std::fs::read_dir(super::super::debug::socket_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{}-", child.id()))
+            })
+            .expect("Wine debugger socket");
+        let mut debug = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        debug
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut debug_reader = BufReader::new(debug.try_clone().unwrap());
+        let mut debug_command = |text: &str| {
+            writeln!(debug, "test {text}").unwrap();
+            let mut reply = String::new();
+            debug_reader.read_line(&mut reply).unwrap();
+            assert!(reply.contains("\"id\":\"test\""), "{reply}");
+            assert!(reply.contains("\"ok\":true"), "{text}: {reply}");
+            reply
+        };
+        {
+            let mut command = |text: &str| {
+                writeln!(input, "{text}").unwrap();
+                input.flush().unwrap();
+                loop {
+                    let line = next();
+                    if line.starts_with("control ") {
+                        break line;
+                    }
+                }
+            };
+            loop {
+                let menus = command("menus");
+                if menus.contains("42:0:/More/Nested choice") {
+                    assert!(menus.contains("enabled=true"), "{menus}");
+                    break;
+                }
+            }
+            assert_eq!(
+                command(&format!("memory 0x{address} 4")),
+                format!("control ok memory 0x{} 19283746", address.to_lowercase())
+            );
+            assert!(command("memory 0 4").starts_with("control error "));
+            let report_path = root.join("before.json");
+            assert!(
+                command(&format!("report {}", report_path.display()))
+                    .starts_with("control ok report ")
+            );
+            let report = std::fs::read_to_string(&report_path).unwrap();
+            let hash = report
+                .split_once("\"frame_fnv1a64\": \"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            let latched = command(&format!("await-frame {hash} 2000 current"));
+            assert!(
+                latched.starts_with("control ok await-frame hash="),
+                "{latched}"
+            );
+            assert!(latched.contains("frozen=true"), "{latched}");
+            // Boundary requests must still be served while the frame gate freezes the guest.
+            assert!(debug_command("info").contains("stack=wine"));
+            assert!(debug_command("modules").contains("popup_menu.exe"));
+            assert!(debug_command("threads").contains("tid 0x"));
+            assert!(debug_command("stack 0 8").contains("context 0 esp"));
+            assert!(debug_command(&format!("mem 0x{address} 4")).contains("19 28 37 46"));
+            assert!(debug_command(&format!("dis 0x{address} 1")).contains("pid 0x"));
+            assert!(debug_command("calls 8").contains("NT/Unix"));
+            assert!(debug_command("gaps").contains("no called API gaps"));
+            debug_command("slow reset");
+            debug_command("slow");
+            assert!(debug_command("report").contains("scene_gate"));
+            assert!(debug_command("timeline").contains("busy_us"));
+            debug_command("samples 1");
+            debug_command("mark wine-test");
+            let snapshot = debug_command("snap wine-test");
+            assert!(snapshot.contains("== modules"));
+            assert!(snapshot.contains("popup_menu.exe"));
+            let snapshots = root.join("data/debug");
+            assert!(std::fs::read_dir(&snapshots).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("-wine-test.txt")
+            }));
+            let frozen_path = root.join("frozen.json");
+            command(&format!("report {}", frozen_path.display()));
+            let frozen = std::fs::read_to_string(&frozen_path).unwrap();
+            assert!(frozen.contains("\"frozen\":true"));
+            assert_eq!(
+                report.split_once("\"frames\": ").unwrap().1.lines().next(),
+                frozen.split_once("\"frames\": ").unwrap().1.lines().next()
+            );
+            assert!(command("reset-metrics").starts_with("control ok reset-metrics start_frame="));
+            let reset_path = root.join("reset.json");
+            command(&format!("report {}", reset_path.display()));
+            let reset = std::fs::read_to_string(&reset_path).unwrap();
+            assert!(reset.contains("\"frames\": 0,"), "{reset}");
+            assert!(reset.contains("\"idle_waits\": 0,"), "{reset}");
+            assert!(
+                reset.contains("\"idle_wait_seconds\": 0.000000,"),
+                "{reset}"
+            );
+            assert!(reset.contains("\"first_frame_seconds\": null,"), "{reset}");
+            assert!(reset.contains("\"frame_observations\": 0"), "{reset}");
+            for unavailable in ["api", "codec_kernels", "graphics_memory"] {
+                assert!(
+                    !reset.contains(&format!("\"{unavailable}\":")),
+                    "{unavailable}"
+                );
+            }
+            assert_eq!(command("resume"), "control ok resume");
+            assert_eq!(command("menu 42"), "control ok menu 42");
+        }
+        loop {
+            if next().starts_with("picked=42 ") {
+                break;
+            }
+        }
+        writeln!(input, "key 27").unwrap();
+        input.flush().unwrap();
+        drop(input);
+        reader.join().unwrap();
+        while let Ok(line) = receive.try_recv() {
+            transcript.push_str(&line);
+            transcript.push('\n');
+        }
+        assert!(child.wait().unwrap().success(), "{transcript}");
+        assert!(
+            !socket.exists(),
+            "debugger socket remained after the session ended"
+        );
+        assert!(
+            transcript.contains("picked=42 initialized=2 commands=0 syscommands=0"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("cancelled=0 initialized=0 commands=0 syscommands=0"),
+            "{transcript}"
+        );
+        let final_report = std::fs::read_to_string(root.join("final.json")).unwrap();
+        assert!(
+            final_report.contains("\"stop_reason\": \"guest_exit\""),
+            "{final_report}"
+        );
+        assert!(
+            final_report.contains("\"guest_exit_code\": 0"),
+            "{final_report}"
+        );
+        assert!(final_report.contains("\"failure\": null"), "{final_report}");
+        for path in ["final.cpu.tsv", "host.csv", "schedule.tsv"] {
+            assert!(
+                std::fs::metadata(root.join(path)).unwrap().len() > 0,
+                "{path}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // spec: WINE-IN-1, AND-APP-14
+    #[test]
+    fn input_sequencer_separates_direct_tap_move_and_press_until_injected_and_settled() {
+        let mut seq = InputSequencer::default();
+        let t0 = Instant::now();
+        let mut sent = Vec::new();
+        let record = |sent: &mut Vec<(u32, u32)>, input: SequencedInput| -> Result<bool, ()> {
+            sent.push((input.message, input.lparam));
+            Ok(true)
+        };
+        let point = 100 | (200 << 16);
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x200,
+                wparam: 0,
+                lparam: point,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x201,
+                wparam: 1,
+                lparam: point,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        // Move was queued immediately; Press is held behind the hover barrier.
+        assert_eq!(sent, vec![(0x200, point)]);
+        assert!(seq.has_pending());
+
+        // While ProcessEvents has not drained WM_MOUSEMOVE, Press stays held
+        // even if frames advance or 20 ms pass (e.g. slow A12 frame / JIT compile).
+        seq.advance(
+            GuestProgress {
+                now: t0 + Duration::from_millis(20),
+                move_pending: true,
+                button_pending: false,
+                presented_frames: 5,
+                idle_waits: 0,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point)]);
+
+        // ProcessEvents drains WM_MOUSEMOVE -> enters Settling at frame 5.
+        let t_inject = t0 + Duration::from_millis(22);
+        seq.advance(
+            GuestProgress {
+                now: t_inject,
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 5,
+                idle_waits: 0,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point)]);
+
+        // A 1000-FPS frame 1 ms later is not enough for a 60 Hz logic tick.
+        seq.advance(
+            GuestProgress {
+                now: t_inject + Duration::from_millis(1),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 6,
+                idle_waits: 0,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point)]);
+
+        // Once both a guest frame and 16 ms elapsed, Press is dispatched.
+        seq.advance(
+            GuestProgress {
+                now: t_inject + Duration::from_millis(16),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 6,
+                idle_waits: 0,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point), (0x201, point)]);
+        assert!(!seq.has_pending());
+    }
+
+    // spec: WINE-IN-1, AND-APP-14
+    #[test]
+    fn input_sequencer_releases_still_screen_press_on_idle_and_keeps_same_spot_zero_delay() {
+        let mut seq = InputSequencer::default();
+        let t0 = Instant::now();
+        let mut sent = Vec::new();
+        let record = |sent: &mut Vec<(u32, u32)>, input: SequencedInput| -> Result<bool, ()> {
+            sent.push((input.message, input.lparam));
+            Ok(true)
+        };
+        let point = 40 | (80 << 16);
+
+        // First direct tap at a new point settles as soon as a 0-FPS guest goes idle.
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x200,
+                wparam: 0,
+                lparam: point,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x201,
+                wparam: 1,
+                lparam: point,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.advance(
+            GuestProgress {
+                now: t0 + Duration::from_millis(2),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 1,
+                idle_waits: 10,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.advance(
+            GuestProgress {
+                now: t0 + Duration::from_millis(3),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 1,
+                idle_waits: 11,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point), (0x201, point)]);
+
+        // Complete the Press barrier, release, then verify a same-spot second tap
+        // (or trackpad click with unchanged cursor) incurs zero barrier delay.
+        seq.advance(
+            GuestProgress {
+                now: t0 + Duration::from_millis(5),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 1,
+                idle_waits: 11,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.advance(
+            GuestProgress {
+                now: t0 + Duration::from_millis(6),
+                move_pending: false,
+                button_pending: false,
+                presented_frames: 1,
+                idle_waits: 12,
+            },
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x202,
+                wparam: 0,
+                lparam: point,
+            },
+            t0 + Duration::from_millis(10),
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        sent.clear();
+
+        // Second tap at the exact same point dispatches Move + Press immediately.
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x200,
+                wparam: 0,
+                lparam: point,
+            },
+            t0 + Duration::from_millis(20),
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x201,
+                wparam: 1,
+                lparam: point,
+            },
+            t0 + Duration::from_millis(20),
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x200, point), (0x201, point)]);
+        assert!(!seq.has_pending());
+    }
+
+    // spec: WINE-IN-1, AND-APP-14
+    #[test]
+    fn input_sequencer_never_blocks_continuous_moves_and_prevents_zero_ms_click_collapse() {
+        let mut seq = InputSequencer::default();
+        let t0 = Instant::now();
+        let mut sent = Vec::new();
+        let record = |sent: &mut Vec<(u32, u32)>, input: SequencedInput| -> Result<bool, ()> {
+            sent.push((input.message, input.lparam));
+            Ok(true)
+        };
+        // Smooth trackpad/mouse motion dispatches every move immediately.
+        for x in 1..=4u32 {
+            seq.push(
+                SequencedInput {
+                    target: PointerTarget::Frame,
+                    message: 0x200,
+                    wparam: 0,
+                    lparam: x,
+                },
+                t0,
+                |i| record(&mut sent, i),
+            )
+            .unwrap();
+        }
+        assert_eq!(sent, vec![(0x200, 1), (0x200, 2), (0x200, 3), (0x200, 4)]);
+        assert!(!seq.has_pending());
+
+        // A Press+Release arriving back-to-back after a stall never collapses to 0 ms.
+        sent.clear();
+        seq.reset();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x201,
+                wparam: 1,
+                lparam: 4,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        seq.push(
+            SequencedInput {
+                target: PointerTarget::Frame,
+                message: 0x202,
+                wparam: 0,
+                lparam: 4,
+            },
+            t0,
+            |i| record(&mut sent, i),
+        )
+        .unwrap();
+        assert_eq!(sent, vec![(0x201, 4)]);
+        assert!(seq.has_pending());
+
+        // Reset on pause/focus loss drops queued clicks cleanly.
+        seq.reset();
+        assert!(!seq.has_pending());
+    }
+}

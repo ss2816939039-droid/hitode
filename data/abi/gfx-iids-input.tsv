@@ -1,0 +1,42 @@
+# Interface or device IID	GUID
+# Direct3D 1–7 from the pinned SDK d3d.h.
+IDirect3D	3bba0080-2421-11cf-a31a-00aa00b93356
+IDirect3D2	6aae1ec1-662a-11d0-889d-00aa00bbb76a
+IDirect3D3	bb223240-e72b-11d0-a9b4-00aa00c0993e
+IDirect3D7	f5049e77-4861-11d2-a407-00a0c90629a8
+IDirect3DDevice	64108800-957d-11d0-89ab-00a0c9054129
+IDirect3DDevice2	93281501-8cf8-11d0-89ab-00a0c9054129
+IDirect3DDevice3	b0ab3b60-33d7-11d1-a981-00c04fd7b174
+IDirect3DDevice7	f5049e79-4861-11d2-a407-00a0c90629a8
+IDirect3DExecuteBuffer	4417c145-33ad-11cf-816f-0000c020156e
+IDirect3DHALDevice	84e63de0-46aa-11cf-816f-0000c020156e
+IDirect3DLight	4417c142-33ad-11cf-816f-0000c020156e
+IDirect3DMMXDevice	881949a1-d6f3-11d0-89ab-00a0c9054129
+IDirect3DMaterial	4417c144-33ad-11cf-816f-0000c020156e
+IDirect3DMaterial2	93281503-8cf8-11d0-89ab-00a0c9054129
+IDirect3DMaterial3	ca9c46f4-d3c5-11d1-b75a-00600852b312
+IDirect3DNullDevice	8767df22-bacc-11d1-8969-00a0c90629a8
+IDirect3DRGBDevice	a4665c60-2673-11cf-a31a-00aa00b93356
+IDirect3DRampDevice	f2086b20-259f-11cf-a31a-00aa00b93356
+IDirect3DRefDevice	50936643-13e9-11d1-89aa-00a0c9054129
+IDirect3DTexture	2cdcd9e0-25a0-11cf-a31a-00aa00b93356
+IDirect3DTexture2	93281502-8cf8-11d0-89ab-00a0c9054129
+IDirect3DTnLHalDevice	f5049e78-4861-11d2-a407-00a0c90629a8
+IDirect3DVertexBuffer	7a503555-4a83-11d1-a5db-00a0c90367f8
+IDirect3DVertexBuffer7	f5049e7d-4861-11d2-a407-00a0c90629a8
+IDirect3DViewport	4417c146-33ad-11cf-816f-0000c020156e
+IDirect3DViewport2	93281500-8cf8-11d0-89ab-00a0c9054129
+IDirect3DViewport3	b0ab3b61-33d7-11d1-a981-00c04fd7b174
+# Direct3D 8 from the pinned mingw-w64 d3d8.h.
+IDirect3D8	1dd9e8da-1c77-4d40-b0cf-98fefdff9512
+IDirect3DBaseTexture8	b4211cfa-51b9-4a9f-ab78-db99b2bb678e
+IDirect3DCubeTexture8	3ee5b968-2aca-4c34-8bb5-7e0c3d19b750
+IDirect3DDevice8	7385e5df-8fe8-41d5-86b6-d7b48547b6cf
+IDirect3DIndexBuffer8	0e689c9a-053d-44a0-9d92-db0e3d750f86
+IDirect3DResource8	1b36bb7b-09b7-410a-b445-7d1430d7b33f
+IDirect3DSurface8	b96eebca-b326-4ea5-882f-2ff5bae021dd
+IDirect3DSwapChain8	928c088b-76b9-4c6b-a536-a590853876cd
+IDirect3DTexture8	e4cdd575-2866-4f01-b12e-7eece1ec9358
+IDirect3DVertexBuffer8	8aeeeac7-05f9-44d4-b591-000b0df1cb95
+IDirect3DVolume8	bd7349f5-14f1-42e4-9c79-972380db40c0
+IDirect3DVolumeTexture8	4b8aaafa-140f-42ba-9131-597eafaa2ead

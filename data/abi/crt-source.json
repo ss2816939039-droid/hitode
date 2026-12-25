@@ -1,0 +1,815 @@
+{
+  "source": "Microsoft Windows SDK 10.0.26100.0",
+  "header": "ucrt/float.h",
+  "sha256": "0fbf87532c053b666940a65360f2488f5b6bb2e601632e32a0f1a8a078d8fdcd",
+  "target": "x86 __cdecl functions and data cells; unsigned int and pointer 32 bits",
+  "input": "data/abi/crt-input.tsv",
+  "output": "data/abi/signatures.tsv via tools/abi/Metadata.cs",
+  "documentation": [
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/control87-controlfp-control87-2",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/controlfp-s",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-invalid-parameter-handler-set-thread-local-invalid-parameter-handler",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/execute-onexit-table-initialize-onexit-table-register-onexit-function",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/malloc",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strcat-s-wcscat-s-mbscat-s",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/onexit-onexit-m",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/atexit",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/exit-exit-exit",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/cexit-c-exit",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/getmainargs-wgetmainargs",
+    "https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments",
+    "https://learn.microsoft.com/en-us/cpp/standard-library/new-operators",
+    "https://learn.microsoft.com/en-us/cpp/cpp/new-and-delete-operators",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-s-wmemcpy-s",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memmove-s-wmemmove-s",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/acmdln-tcmdln-wcmdln",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setlocale-wsetlocale",
+    "https://learn.microsoft.com/en-us/previous-versions/ff730814(v=vs.120)",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/lc-codepage-func",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/calloc",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/pctype-func",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/pctype-pwctype-wctype-mbctype-mbcasemap",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/uncaught-exception",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sprintf-s-sprintf-s-l-swprintf-s-swprintf-s-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/snprintf-s-snprintf-s-l-snwprintf-s-snwprintf-s-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/vsprintf-s-vsprintf-s-l-vswprintf-s-vswprintf-s-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/vsnprintf-s-vsnprintf-s-l-vsnwprintf-s-vsnwprintf-s-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/scprintf-scprintf-l-scwprintf-scwprintf-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/vscprintf-vscprintf-l-vscwprintf-vscwprintf-l",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/localeconv",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memchr-wmemchr",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/mkdir-wmkdir",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/findfirst-functions",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/findnext-functions",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/findclose",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strtod-strtod-l-wcstod-wcstod-l"
+  ],
+  "invalid_parameter_header": {
+    "header": "ucrt/stdlib.h",
+    "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c"
+  },
+  "errno_header": {
+    "header": "ucrt/errno.h",
+    "sha256": "c64e8df96f057fdebc0474bd765cee3ae17de34a2b1fc9d197597321f2d1e447"
+  },
+  "corecrt_startup.h": {
+    "header": "ucrt/corecrt_startup.h",
+    "sha256": "2e2e27515bfe462435f5222022e5afdc84a50f093f87ade27db8afcaea202cb7"
+  },
+  "corecrt_wstdlib.h": {
+    "header": "ucrt/corecrt_wstdlib.h",
+    "sha256": "98b62ac5fb4291961c19ecf5c1b2e641b437f9042054f1a56ebdfd0deb71eca1"
+  },
+  "corecrt_malloc.h": {
+    "sha256": "44bd1bb518e730ba0be045f44a4735869e08f7d54ab85c298270770812fcff80",
+    "header": "ucrt/corecrt_malloc.h"
+  },
+  "corecrt_wstring.h": {
+    "header": "ucrt/corecrt_wstring.h",
+    "sha256": "c485f918d43f0f846d77a36eaee9e111f57bf2eec32db7d9719ff924771744c6"
+  },
+  "legacy_startup": {
+    "declarations": "Microsoft Learn __getmainargs/__wgetmainargs, x86 cdecl five parameters; these legacy exports are absent from modern UCRT SDK headers and are not advertised for ucrtbase/API-set DLLs"
+  },
+  "vcruntime_new.h": {
+    "source": "Microsoft Visual C++ Build Tools 14.44.35207",
+    "header": "VC/Tools/MSVC/14.44.35207/include/vcruntime_new.h",
+    "sha256": "8ee45e7db7f08475d1ddf33d493fd7cb5cd10b54b4756b39156c8548281b3e63",
+    "projection": "x86 __cdecl scalar operator new(size_t) and operator delete(void*), legacy MSVC decorated names"
+  },
+  "vcruntime_string.h": {
+    "source": "Microsoft Visual C++ Build Tools 14.44.35207",
+    "header": "VC/Tools/MSVC/14.44.35207/include/vcruntime_string.h (included by SDK ucrt/corecrt_memory.h)",
+    "sha256": "b05204f6814d1d7b7ca729b41d4192d0e47722f162c0b1d322f994bf9650af63",
+    "projection": "memchr: x86 __cdecl, const void* buffer, int value, size_t count, void* return in the C declaration. A byte scan with unsigned-char conversion, shared by the existing three legacy CRT profiles, ucrtbase.dll and vcruntime140.dll; the string API-set has no memchr export. Also project only vcruntime140.dll memcpy/memmove(void* destination, const void* source, size_t count) and memset(void* destination, int value, size_t count), each returning void* with three x86 cdecl stack words. These fronts reuse the existing guest byte-copy/fill implementation; memmove supports overlap, memset converts value to unsigned char, and no memcpy overlap contract is claimed. No wide scan or unused alias matrix is projected."
+  },
+  "corecrt_memcpy_s.h": {
+    "header": "ucrt/corecrt_memcpy_s.h",
+    "sha256": "359f3ce9e84bc00c983f01d9c3375d0ca9e0ef6a42e797d16e119c62b2ef333b"
+  },
+  "ordinary_binary_stdio": {
+    "source": "Microsoft Windows SDK 10.0.26100.0",
+    "wide_header": "ucrt/corecrt_wstdio.h:139-143",
+    "wide_header_sha256": "a10bbf4667b3aada380a6b80df853f9fbddc3cc691ca57389b3b6759f119e515",
+    "stdio_header": "ucrt/stdio.h:152-154,239-244,270-274,286-288",
+    "stdio_header_sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6",
+    "scope": "Only ucrtbase.dll and api-ms-win-crt-stdio-l1-1-0.dll _wfopen_s, fseek, ftell, fread, fclose: x86 cdecl with3/3/1/4/1 stack words; errno_t/int/long/size_t/int results. Ordinary rb Unicode VFS opening and binary reading/position/close reuse the existing CRT FILE/process-heap owner. No modern FILE layout, text/Unicode conversion, write mode, unused stdio alias or secure-CRT profile matrix is claimed."
+  },
+  "ordinary_modern_string": {
+    "search_header": "VC/Tools/MSVC/14.44.35207/include/vcruntime_string.h:82-85,95-98",
+    "search_header_sha256": "b05204f6814d1d7b7ca729b41d4192d0e47722f162c0b1d322f994bf9650af63",
+    "byte_header": "ucrt/string.h:32-36,60-65",
+    "byte_header_sha256": "39767b2e1963b8ef679b62d5e27cb2d0ca1de6a6173b75389b79c9d575da92fc",
+    "wide_header": "ucrt/corecrt_wstring.h:39-43",
+    "wide_header_sha256": "c485f918d43f0f846d77a36eaee9e111f57bf2eec32db7d9719ff924771744c6",
+    "scope": "Only vcruntime140.dll strrchr/wcsrchr and ucrtbase.dll plus api-ms-win-crt-string-l1-1-0.dll wcscpy_s/strcpy_s/strncpy_s. Typed checked ordinary NUL-terminated searches and valid-capacity copies delegate to the existing legacy memory kernels; invalid-parameter handling reuses the shared CRT owner. wchar_t is a16-bit code unit in one x86 stack word. Finite-count strncpy_s requires a checked NUL-terminated source; _TRUNCATE and arbitrary unterminated prefix inputs are not advertised. Existing typed wcscat_s is unchanged."
+  },
+  "legacy_data": {
+    "declarations": "corecrt_startup.h declares extern char* _acmdln and extern wchar_t* _wcmdln; Microsoft Learn identifies these exported command-line pointer variables. Projected for each legacy runtime whose fixed export catalog contains these variables.",
+    "adjust_fdiv": "Existing x86 MSVCRT compatibility data cell, int32 zero initial value. The installed Microsoft SysWOW64/msvcrt.dll PE exports _adjust_fdiv from its writable, non-executable .data virtual tail, not a code entry. No modern SDK header declaration is claimed.",
+    "msvcrt_pe_sha256": "23a918921c545140d189ce6dc68590bacdeb0ab2f3e3a9a2d722c5aff45ce64f"
+  },
+  "locale.h": {
+    "header": "ucrt/locale.h",
+    "sha256": "877aa49e1f22814dd5634e785d305210d3c7ac0a1274e8552ce4f687a91ac4cb",
+    "projection": "msvcr90 setlocale: x86 __cdecl, int category, optional NUL-terminated const char* locale, char* result; LC_ALL=0 through LC_TIME=5. Also declares unsigned int __cdecl ___lc_codepage_func(void) and struct lconv* __cdecl localeconv(void). The modern SDK lconv wide tail is not projected as VC90 layout."
+  },
+  "legacy_locale_handle": {
+    "declaration": "Microsoft Learn previous-versions ff730814(v=vs.120) declares LCID* ___lc_handle_func(void), indexed by locale.h categories. This legacy LCID-array getter is absent from modern UCRT headers; no modern header declaration is claimed.",
+    "projection": "msvcr90 x86 CRT cdecl zero parameters, pointer to six 32-bit LCIDs (LC_ALL reserved zero, categories1..5). Authored x86 Microsoft SysWOW64/msvcrt.dll probe confirms C=0, Japanese=0x411, Simplified Chinese=0x804, English=0x409 and mixed category indices; this is a legacy MSVCRT semantic oracle, not a VC90 binary oracle.",
+    "msvcrt_pe_sha256": "23a918921c545140d189ce6dc68590bacdeb0ab2f3e3a9a2d722c5aff45ce64f"
+  },
+  "legacy_localeconv": {
+    "source": "Microsoft x86 VC90 CRT 9.0.30729.9635 installed in Windows WinSxS",
+    "msvcr90_pe_sha256": "1e984b8d06618ed54733d00a2a3f44fde4c6cb11d9a2e4635c7c0312cde7b91a",
+    "projection": "SDK locale.h supplies the zero-argument cdecl pointer-return declaration. Only the legacy 48-byte prefix (ten 32-bit ANSI pointers followed by eight char fields) is published; no modern wchar_t fields or thread-locale API is claimed.",
+    "oracle": "Authored x86 native probe verifies four supported locale profiles, mixed LC_NUMERIC/LC_MONETARY categories, and currency encoding snapshots across LC_CTYPE/code-page changes. Numeric and monetary categories provide independent data; changing LC_CTYPE alone or setting an unchanged LC_MONETARY locale leaves monetary strings unchanged. A changed monetary locale uses current non-C LC_CTYPE code page, or its own code page with C LC_CTYPE. CP932/936/1252 yen bytes are 5C/A3A4/A5. Results describe the existing virtual locale defaults, not arbitrary host regional customizations.",
+    "oracle_source_sha256": "a5091d642b3eb39d73c1a10e9652130d3ba49110c3f5ca416c2ff313c85be986",
+    "oracle_exe_sha256": "816ec88a86367e1ec7f360b150e3ebf3c7efb52b1148cb6bd1d48a2b10436d93"
+  },
+  "legacy_calloc_crt": {
+    "source": "Microsoft x86 VC90 CRT 9.0.30729.9635 installed in Windows WinSxS",
+    "msvcr90_pe_sha256": "1e984b8d06618ed54733d00a2a3f44fde4c6cb11d9a2e4635c7c0312cde7b91a",
+    "declaration": "Modern SDK corecrt_malloc.h declares public void* __cdecl calloc(size_t,size_t); it does not declare this legacy internal export. The VC90 PE export _calloc_crt RVA0x63797 reads stack count/size and returns with RET, and the actual x86 guest call removes both arguments. This is a VC90 binary-backed declaration, not a claimed modern SDK declaration.",
+    "behavior": "Authored x86 activation-context VC90 oracle confirms zero-filled allocation and non-NULL freeable zero-count/size blocks; successful allocation preserves errno. Product beyond 0xffffffe0 sets ENOMEM(12), calls the installed invalid-parameter handler with five NULL arguments and returns NULL. Valid-size allocation failure preserves prior errno and sets LastError8, sampled immediately on return. The internal entry explicitly disables new-handler invocation even with native newmode1/handler installed; only its default zero allocation-retry-delay profile is supported."
+  },
+  "corecrt_wctype.h": {
+    "header": "ucrt/corecrt_wctype.h",
+    "sha256": "b622b24cbda842a1736987f38c9deb5076e51af018630842a127bebd9104076e",
+    "declaration": "const unsigned short* __cdecl __pctype_func(void), with CRT _UPPER/_LOWER/_DIGIT/_SPACE/_PUNCT/_CONTROL/_BLANK/_HEX/_ALPHA/_LEADBYTE masks."
+  },
+  "legacy_pctype": {
+    "source": "Microsoft x86 VC90 CRT 9.0.30729.9635 installed in Windows WinSxS",
+    "msvcr90_pe_sha256": "1e984b8d06618ed54733d00a2a3f44fde4c6cb11d9a2e4635c7c0312cde7b91a",
+    "behavior": "Authored activation-context VC90 probe reads the EOF slot at pointer[-1] and all256 byte slots. C is distinct from localized tables. Japanese/Chinese/English LC_CTYPE names crossed with CP932/936/1252 produce identical classification for each codepage, so the supported four profiles are keyed by CP0/932/936/1252 independently of language and host ACP. Compact classification data is derived from observed tables, not copied from SDK implementation headers.",
+    "fnv1a64_514_bytes": {
+      "C": "48cabdc90fcb0865",
+      "932": "44eb5be34d5b7579",
+      "936": "e33c618c172b2971",
+      "1252": "006150ad6479dba0"
+    }
+  },
+  "eh.h": {
+    "source": "Microsoft Visual C++ Build Tools 14.44.35207",
+    "header": "VC/Tools/MSVC/14.44.35207/include/eh.h",
+    "sha256": "f9809ac3f6929a584a971f14823be5a737e763a8d8f93bd50af2c3575c286c52",
+    "declaration": "bool __cdecl __uncaught_exception(void). x86 bool is returned in AL; canonical u32 projection carries the boolean 0/1 value, not a Win32 BOOL declaration."
+  },
+  "legacy_uncaught_exception": {
+    "source": "Microsoft x86 VC90 CRT 9.0.30729.9635 installed in Windows WinSxS",
+    "msvcr90_pe_sha256": "1e984b8d06618ed54733d00a2a3f44fde4c6cb11d9a2e4635c7c0312cde7b91a",
+    "behavior": "Export RVA0x5ca6b calls _getptd, tests DWORD[PTD+0x90] against zero, sets AL and returns with RET. This corroborates the SDK cdecl zero-parameter bool declaration. Supported profile returns false only for a thread with no active Windows dispatch/unwind or unknown observed C++ exception state; other profiles explicitly fail instead of inventing a processingThrow counter."
+  },
+  "process.h": {
+    "header": "ucrt/process.h",
+    "sha256": "c11858d0260086e5a61cf0c02d3533ebec6d4ec6133c18967d8b8cfe8231f490"
+  },
+  "stdio.h": {
+    "sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6",
+    "header": "ucrt/stdio.h",
+    "projection": "x86 cdecl fixed va_list and variadic mandatory parameters for six paired secure buffer/count families in VC80/90 profiles; sprintf at1764-1767 and vsprintf at1465-1469 add the two/three mandatory x86 pointer slots without a capacity parameter in the existing MSVCRT/VC80/VC90 profiles"
+  },
+  "direct.h": {
+    "header": "ucrt/direct.h",
+    "sha256": "06177549ad0ab3f269f44895a70c31cbe65f02446457b21b1aa393cb9fd77b2a",
+    "projection": "int __cdecl _mkdir(char const* _Path), one x86 pointer argument, 32-bit signed int result; projected only for the existing MSVCRT/VC80/VC90 profiles. No deprecated mkdir alias or other directory API is projected."
+  },
+  "corecrt_wdirect.h": {
+    "header": "ucrt/corecrt_wdirect.h",
+    "sha256": "b8477593983d23ed4ef93c3efcabb8239375b518ba589a65338db29bb0dc2237",
+    "projection": "int __cdecl _wmkdir(wchar_t const* _Path), one x86 pointer to UTF16 code units; the parameter remains str16, not ANSI. Same three legacy CRT profiles and no other wide directory API."
+  },
+  "corecrt_wstdio.h": {
+    "sha256": "a10bbf4667b3aada380a6b80df853f9fbddc3cc691ca57389b3b6759f119e515",
+    "header": "ucrt/corecrt_wstdio.h",
+    "projection": "wchar_t pointer parameters and character capacities remain UTF-16; va_list is an x86 pointer, variadic functions retain only mandatory parameter slots"
+  },
+  "corecrt_io.h": {
+    "header": "ucrt/corecrt_io.h",
+    "sha256": "0ea13520ed2078b7db3dedaccc882ae61dd517dbd3af831b8e76fae5cca3c830",
+    "projection": "int __cdecl _findclose(intptr_t _FindHandle); x86 intptr_t is signed 32-bit. Only the three existing MSVCRT/VC80/VC90 profiles are declared."
+  },
+  "corecrt_wio.h": {
+    "header": "ucrt/corecrt_wio.h",
+    "sha256": "e6a08ad4c75ef96fd5fafcff334048c4cc610f990f39c15e07c03af14d607197",
+    "projection": "intptr_t __cdecl _wfindfirst64i32(wchar_t const*, struct _wfinddata64i32_t*) and int __cdecl _wfindnext64i32(intptr_t, struct _wfinddata64i32_t*). wchar_t input remains str16, output is a pointer; no ANSI or other time/size-width find family is declared."
+  },
+  "legacy_find64i32": {
+    "source": "Microsoft x86 VC90 CRT 9.0.30729.9635 installed in Windows WinSxS",
+    "msvcr90_pe_sha256": "1e984b8d06618ed54733d00a2a3f44fde4c6cb11d9a2e4635c7c0312cde7b91a",
+    "layout": "Authored x86 probe corroborates SDK _wfinddata64i32_t: sizeof560, unsigned attrib at0, signed time64 at8/16/24, unsigned size32 at32 and UTF16 name[260] at36. Alignment padding at4 and556 are not overwritten; no unrelated modern find_t layout is projected.",
+    "behavior": "Native NORMAL attributes become _A_NORMAL=0. Creation/access/write times independently match three authored UTC-second values. No-match and EOF assign errno2; NULL pattern/output and next handle=-1 invoke the returning invalid handler with errno22. _findclose success is0, stale/-1 failure is-1 with errno22 and no invalid callback. All these failures retain prior DOS errno; success retains prior CRT errno. Shared VFS snapshots, rather than host filesystem bypasses, supply virtual rows.",
+    "oracle_source_sha256": "aafb9efd45e94ed15fc67804ee8df2582681abe19de32452db8b4f652f179ef0"
+  },
+  "buffer_float_profile": {
+    "target": "VC80 finite binary64 f/e/E/g/G, decimal-dot and nearest guest rounding; precision0-64. The existing bounded x86 formatter consumes two pointer-sized argument slots per promoted double and preserves integer/string fronts.",
+    "behavior": "Authored VC80 oracle39 cases confirm decimal ties away from zero, the legacy 17-significant-digit stage, three-digit exponent and g selection after rounding. Native NULL format/destination fails with returning invalid handler errno22 without a destination write; successful legacy sprintf/vsprintf writes only produced bytes plus NUL and preserves errno.",
+    "limitations": "Nonfinite, hexadecimal floating, capital F, extended precision, unknown numeric locale and non-nearest rounding remain explicit unsupported failures. Legacy count-output/prefix callback and permissive unknown/trailing syntax are rejected without a fabricated native invalid callback; no complete CRT/C99 equivalence is claimed.",
+    "oracle_source_sha256": "c0d739a468416bebb6b94629f2ba15f75a328c4fb632206cdcd33bb17b29a476"
+  },
+  "random": {
+    "header": "ucrt/stdlib.h:350-352",
+    "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c",
+    "projection": "void __cdecl srand(unsigned int seed), one x86 scalar slot; int __cdecl rand(void), zero arguments and signed32 result. Only the existing MSVCRT/VC80/VC90 profiles.",
+    "profile": "Legacy noncryptographic random state belongs to the same CRT module/thread owner; no host random source or separate process-global generator."
+  },
+  "time64": {
+    "header": "ucrt/time.h:193-196,212-214,236-238,321-323",
+    "sha256": "b775fe03a3288dfcd68a72caad43e8198283164eae94b665fdd3375a3baea44c",
+    "tm_header": "ucrt/corecrt_wtime.h:26-37",
+    "tm_sha256": "4e487fddafbc724cf4e6df45feb920bc46dae80f54ffe5d983bf742a1fd9a12f",
+    "projection": "Legacy _time64 uses one pointer slot and signed time64 bits in EDX:EAX; _gmtime64/_localtime64 use one pointer slot and return a thread-owned pointer to nine signed32 tm fields. _difftime64 consumes two signed time64 values as four x86 DWORD slots and returns binary64 in ST0. Only existing MSVCRT/VC80/VC90 profiles.",
+    "behavior": "Authored VC80 oracle confirms one shared per-thread 36-byte gm/local buffer, NULL input clears tm fields to -1 before returning invalid handler errno22, negative seconds clear the buffer and fail errno22 without a callback. Differences subtract integers before rounding to binary64, preserving a one-second delta above2^53; negative input fails errno22, while negative valid difference is supported.",
+    "profile": "Clock and civil conversion reuse the existing Win32 owner, including configured fixed UTC offset and no DST; supported UTC input is1970-3000, with larger native ranges explicitly unavailable. No independent host clock or time-zone cache.",
+    "oracle_source_sha256": "74d0058010cd20aa7a42778e4f1e68805f41a54da45591494defffcfe1ffaee2"
+  },
+  "strtod": {
+    "header": "ucrt/stdlib.h:502-505",
+    "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c",
+    "projection": "double __cdecl strtod(char const* _String, char** _EndPtr), two x86 pointer slots and an IEEE binary64 x87 ST0 return. Only the existing MSVCRT/VC80/VC90 export profiles; no locale-object or C99 conversion family is projected.",
+    "behavior": "Authored x86 VC80 8.0.50727.9680 oracle: decimal prefix with incomplete exponent rollback; hex stops after initial decimal zero, inf/nan do not convert. Overflow and nonzero mantissa rounding to zero assign errno34; nonzero subnormal retains errno. NULL source zeros endptr and calls returning invalid handler with errno22. Existing supported C/JP/CN/EN numeric categories use decimal dot; byte-space classification follows module LC_CTYPE, including CP1252 A0.",
+    "oracle_source_sha256": "f2000268d660b2b42b987a9db6bc26aad7d8d4b47bee059edef18ffaa3f75fa7"
+  },
+  "shared_open": {
+    "headers": [
+      {
+        "header": "ucrt/stdio.h:255-259",
+        "sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6"
+      },
+      {
+        "header": "ucrt/corecrt_wstdio.h:162-166",
+        "sha256": "a10bbf4667b3aada380a6b80df853f9fbddc3cc691ca57389b3b6759f119e515"
+      }
+    ],
+    "projection": "FILE* __cdecl _fsopen/_wfsopen(filename, mode, int share), three x86 slots; legacy CRT aliases only.",
+    "binary_write_oracle_source_sha256": "bfdf2b22338d5898076889140c74d41f46a9f83791c6cd48f88697d7c9a2177e",
+    "binary_write_profile": "Authored VC80/90 six-row no-UI probe covers A/W wb+SH_DENYNO creation, binary fwrite/flush/close and error-owner observations. Guest wb uses the existing FILE/VFS private overlay and preflights incoming writer sharing before creation/truncation; rb retains its reader sharing check. Text/update/append and other sharing modes remain explicit ENOSYS warnings. Existing VFS creates parent directories, so native missing-parent failure rows are comparison data, not a claim of equivalent guest directory behavior.",
+    "profile": "Use the existing CRT stream and VFS owner; unsupported sharing modes must fail with qualified warning rather than fabricated success."
+  },
+  "stream_position": {
+    "header": "ucrt/stdio.h:73,191-194,263-266",
+    "sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6",
+    "projection": "int __cdecl fgetpos(FILE*, fpos_t*) and fsetpos(FILE*, const fpos_t*), two x86 pointer slots; fpos_t typedef signed __int64, 8-byte guest position; legacy CRT aliases only.",
+    "profile": "Use the existing CRT stream cursor; bounded atomic guest position accesses, no separate stream or host pathname owner."
+  },
+  "x87_intrinsic_math": {
+    "source": "Microsoft Learn x86 CRT intrinsic declarations, 2026-10-07 read",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/citan",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cisin",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cicos",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cisqrt",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/ciacos",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cifmod"
+    ],
+    "projection": "void __cdecl _CItan/_CIsin/_CIcos/_CIsqrt/_CIacos(void); zero integer-stack parameter slots, specialized x87 input/result in ST0. Result must replace the operand while preserving lower x87 stack and guest ESP; not a two-slot cdecl double input. void __cdecl _CIfmod(void) takes the divisor in ST0 and the dividend in ST1, like _CIpow, and replaces both with the exact remainder.",
+    "profile": "Only legacy CRT aliases. Reuse guest FPU owner, measured finite nearest/masked inputs; unavailable exceptional/control profiles must warn and fail rather than claim complete CRT math compatibility."
+  },
+  "byte_ctype": {
+    "header": "ucrt/ctype.h:31-66",
+    "sha256": "6a10e9f0505b896d356d986d671c939b7fb0602012e463314ff7bfd0182a861f",
+    "scope": [
+      "tolower",
+      "toupper",
+      "isalpha",
+      "isalnum",
+      "isdigit",
+      "isspace",
+      "iscntrl",
+      "isupper",
+      "islower",
+      "isxdigit",
+      "ispunct",
+      "isprint",
+      "isgraph"
+    ],
+    "projection": "int __cdecl function(int character), one signed32 x86 slot; three existing legacy CRT aliases. Shared LC_CTYPE profile/table logic; no host locale, duplicate classifier cache or Win32 ACP mutation.",
+    "profile": "Byte input and measured legacy EOF contracts; supported C/932/936/1252 profiles share existing byte flags. Unsupported packed DBCS or out-of-domain inputs must warn and fail; native error side effects and localized EOF case behavior retained where measured.",
+    "setlocale_aliases": "Existing verified VC90 setlocale cdecl2 char* signature extended to MSVCRT/VC80 only; same existing category grammar, per-module locale owner and heap buffers. No new locale implementation or Win32 ACP change."
+  },
+  "secure_path_split": {
+    "headers": {
+      "ucrt/stdlib.h:1114-1124": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c",
+      "ucrt/corecrt_wstdlib.h:388-398": "98b62ac5fb4291961c19ecf5c1b2e641b437f9042054f1a56ebdfd0deb71eca1"
+    },
+    "scope": "_splitpath_s and _wsplitpath_s cdecl nine32-bit x86 stack words, signed errno_t result; three existing CRT aliases; size_t is32-bit count of char/wchar_t elements",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/splitpath-s-wsplitpath-s",
+    "native_oracle_source_sha256": "267785bb87b72767f6c04a7ff27a061ca1e5f6029a96e4e989b3ff6be92279c1",
+    "native_verification": "Authored VC80 probe measures lexical split, element capacities, optional output pairing, success errno/DOS/LastError preservation, EINVAL buffer-clear-before-handler ordering and ERANGE clear-first-unit with prior copied tails. Narrow default multibyte scanning is independent of later LC_CTYPE changes; guest configured ACP supplies this default. Input/output overlap and unmeasured profiles explicitly warn ENOSYS rather than claim unspecified alias behavior."
+  },
+  "extended_thread": {
+    "header": "ucrt/process.h:85,96-107",
+    "header_sha256": "c11858d0260086e5a61cf0c02d3533ebec6d4ec6133c18967d8b8cfe8231f490",
+    "scope": "Three existing CRT aliases: uintptr_t __cdecl _beginthreadex(void*, unsigned int, _beginthreadex_proc_type, void*, unsigned int, unsigned int*) uses six x86 words and unsigned32 result; void __cdecl _endthreadex(unsigned int) uses one word. The guest start routine is unsigned __stdcall(void*), independently of the CRT export calling convention.",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/beginthread-beginthreadex",
+    "native_oracle_source_sha256": {
+      "vc90": "1e54b07d3acb4415fd6c7e081d32cc188ea91c434c7a2c7713b6bc5d7c8740e0",
+      "installed_legacy": "afabdb7917c345808d6613ef4483326b09b44961980687413145f1a1954a17fc"
+    },
+    "native_verification": "VC90 success and NULL-entry validation set LastError0; success preserves errno/DOS and NULL invokes the returning invalid handler with errno22 and preserved DOS. Installed legacy MSVCRT success preserves LastError and NULL-entry returns UINTPTR_MAX, sets errno22 and invokes no handler. Authored workers return42 or explicitly end with unsigned0x80000001. Guest profiles retain caller-owned waitable handles; no universal equivalence for other legacy builds or native bad-pointer AV is claimed.",
+    "profile": "Reuse the Win32 thread startup/exit, scheduler and handle owners and existing CRT error/TLS cleanup. Unsupported creation flags or stack/security profiles must warn and fail rather than borrow legacy dummy suspend/resume behavior."
+  },
+  "scalar_fraction_split": {
+    "header": "ucrt/corecrt_math.h:559",
+    "header_sha256": "ca2f0f25b2e07b3613984efd1135dd9f1d0786fabaa56da2ba3c83b1a23eb918",
+    "scope": "Three existing CRT aliases: double __cdecl modf(double value, double* integer). Exactly three x86 argument words: genuine binary64 input spans two, the output pointer spans one; binary64 fractional return in x87 ST0.",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/modf-modff-modfl",
+    "native_oracle_source_sha256": "11524b6683f573ae2047ebcbf181e021d83e8cb74faa2c8dd0e195a33d5ba084",
+    "native_verification": "Authored VC80/90 38 mathematical rows and two isolated NULL-output fault rows measure signed zero, finite/infinite parts, rounding/control preservation, error-owner preservation and special x87 status. Guest support intentionally fails on NaN/subnormal status profiles; NULL or inaccessible outputs are checked memory faults, without a fabricated invalid-parameter callback.",
+    "profile": "Use shared binary64/x87 return and CRT error owners, complete eight-byte integer output preflight and measured special-value/control behavior. Unimplemented exception/status or callback profiles must warn and fail without fabricating a double result."
+  },
+  "byte_set_scan": {
+    "header": "ucrt/string.h:137-140,401-404,430-433",
+    "header_sha256": "39767b2e1963b8ef679b62d5e27cb2d0ca1de6a6173b75389b79c9d575da92fc",
+    "native_oracle_source_sha256": "428e97500fcc40b87b0d27a8f8e77d0ef52395c317b1e21f1326214fa6978fd6",
+    "native_verification": "Authored VC90 seven-case probe covers unsigned high-byte membership, empty/NUL/repeated sets and early stopping before guard-page tails. All three functions preserve errno, DOS errno and LastError. Checked guest reads preserve the authored early-stop boundary; no new native Windows execution is claimed.",
+    "scope": "Every cataloged CRT/public-string-API-set strpbrk/strcspn/strspn and wcspbrk/wcscspn/wcsspn front selects one shared code-unit kernel. Pointer searches return a source address or NULL; spans return x86 size_t counts in bytes or UTF-16 units.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strpbrk-wcspbrk-mbspbrk-mbspbrk-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strcspn-wcscspn-mbscspn-mbscspn-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strspn-wcsspn-mbsspn-mbsspn-l"
+    ],
+    "profile": "Unsigned byte and raw UTF-16-unit membership share page-local reads without locale decoding, surrogate conversion, a copied source string or an artificial scan-length limit. Guest address arithmetic is checked and cannot wrap; terminated valid strings can span the available address space.",
+    "wide_header": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_wstring.h",
+    "wide_header_sha256": "63c623a827f102bf51019aa1f6b744add483cd66ed247802e93b5dbc6a7adf12"
+  },
+  "x87_intrinsic_power": {
+    "source": "Microsoft Learn _CIpow x86 compiler intrinsic declaration, 2026-10-07 read",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cipow",
+    "scope": "Official void __cdecl _CIpow(); zero ordinary integer-stack words for three existing CRT aliases. Two x87 operands are consumed and the power result is pushed onto the x87 stack, using the existing FP result bridge. The void declaration describes compiler-specific register-stack effects; no invented ordinary double-return C prototype or two stack double arguments.",
+    "native_oracle_source_sha256": "5f2bd9c4688a25e57358cbb129fd2b0bfad1bc49981469f034f7184857c3b1c4",
+    "native_verification": "Authored VC80/90 38-row no-UI probe measures two x87 inputs consumed, one result, lower80-bit register payload and ESP/CW/status/error-owner preservation for normal finite and positive zero-base powers. Host binary64 powf is checked within two ULP of measured normals; this does not establish universal CRT extended-precision bit identity. Special values, range/domain or unsupported control/precision inputs remain warning/failure with original x87 stack preserved.",
+    "profile": "Reuse the common guest floating environment, x87 argument/result and CRT error owners; preserve lower stack levels and guest ESP. Only measured numeric/control/status profiles may succeed; unimplemented exception or special-value profiles must explicitly warn and fail."
+  },
+  "x87_intrinsic_logarithm": {
+    "source": "Microsoft Learn _CIlog10 x86 compiler intrinsic declaration, 2026-10-07 read",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cilog10",
+    "native_oracle_source_sha256": "0a2237b76d0cab51e11c66c37b1de7dde8b6a8de31cb472cb7d19be222b0b702",
+    "native_verification": "Authored VC80/90 26-row no-UI probe measures positive normal binary64 inputs and PC64 FILD(volume)/1000 for volumes 1,10,100,700,999,1000. Lower80-bit payload, ESP, control and errno/DOS/LastError survive; successful return clears C1 while retaining other measured status bits. Binary64 logarithms agree within two ULP; sequential multiply by33.2 then100 and truncation gives -9960,-6640,-3320,-514,-1,0. This does not establish universal extended-precision or exceptional CRT equivalence.",
+    "scope": "Official void __cdecl _CIlog10(); zero ordinary integer-stack words for three existing CRT aliases. The top x87 operand is consumed and replaced by its base10 logarithm through the existing architectural/result bridge; no ordinary double-return C prototype or stack double argument.",
+    "profile": "Reuse the common x87 architecture and CRT error owners, preserve lower80-bit registers and ESP. Positive numeric/control/status profiles must be measured; domain/range/unsupported controls must explicitly warn and fail without losing the original operand."
+  },
+  "x87_intrinsic_natural_logarithm": {
+    "source": "Microsoft Learn _CIlog x86 compiler intrinsic declaration, 2026-10-07 read",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cilog",
+    "native_oracle_source_sha256": "abd154e44aba0574cf41dc4006bc789abd690df1f86a0f61c90ea32fd16ed3a6",
+    "native_c1_oracle_source_sha256": "efb305f32171fbcb66e305161238770abb2867b3f450bf82743ba36c4fbabffd",
+    "native_verification": "Authored VC80/90 eight-row no-UI probe measures exact normal inputs 2,1024,2048 under PC53 and 2 under PC64 with seeded sticky status. One additional VC90 ln(2) C1-seeded case measures status 0x2b04 to0x2904, clearing only C1. Results agree within two binary64 ULP, while lower80-bit payload, ESP, control, errno/DOS/LastError and measured sticky flags survive. Exceptional/domain/extended operands remain explicitly unavailable; no universal CRT extended-precision bit identity is claimed.",
+    "scope": "Official void __cdecl _CIlog(); zero ordinary integer-stack words for three existing CRT aliases. The top x87 operand is consumed and replaced by its natural logarithm through the existing architectural/result bridge.",
+    "profile": "Reuse the common x87 architecture and CRT error owners; positive normal numeric/control/status profiles require a native oracle, with unsupported domain/range/control inputs warning and failing before consuming the original operand."
+  },
+  "binary64_power_of_two_scaling": {
+    "source": "Microsoft Learn ldexp declaration, 2026-10-07 read",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ldexp",
+    "native_oracle_source_sha256": "3f268318b2a50a9e982427527263bf2fe467678e64834c8618c6280ca15f0baf",
+    "native_verification": "One authored no-UI 15-row probe across the three CRT aliases measures the Vorbis unpack case ldexp(-1048576,-20)=-1, signed zeros and normal endpoint exponents -788/+235 with bit-exact results. Guest ESP, lower80-bit payloads, PC53/64 and errno/DOS/LastError survive. All observed returns clear C1; VC80/90 comparison condition bits distinguish positive/negative/zero, while legacy MSVCRT does not establish that same condition-code profile. No exceptional range or universal FP status equivalence is claimed.",
+    "scope": "double __cdecl ldexp(double value, int exponent); three x86 argument words for three existing CRT aliases. Return the value multiplied by an integral power of two through the shared x87 result bridge.",
+    "profile": "Reuse existing scalar scale implementation and CRT error/floating environment owners. Native ordinary scaling and state preservation require a small oracle; unimplemented range, exception or special-control profiles must explicitly warn and fail."
+  },
+  "guest_comparator_sort": {
+    "header": "ucrt/corecrt_search.h:23-24,60-65",
+    "header_sha256": "fe06c4dd27c3df5ca6bed52a433b8848f32e14ed0f3712d00f7e602416471c1b",
+    "native_oracle_source_sha256": "9917f22135f97cf8f51cb5dccc0435e8c972a3962c8eebe3db106ce947b2e32f",
+    "native_verification": "Authored VC80/90 18-row no-UI probe measures ordinary in-place sorting with real element addresses and unchanged errno/DOS/LastError, plus zero/one element validation. Zero width and NULL comparator invoke the returning invalid handler with errno22 and LastError0; NULL base is valid only for zero count. Guest generation keeps unmeasured legacy MSVCRT invalid-parameter handling explicitly unavailable rather than claim VC equivalence. Sorting order of equal elements and callback order are not native bit-identity guarantees.",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/qsort",
+    "scope": "Three existing CRT aliases: void __cdecl qsort(void* base, size_t number, size_t width, comparator). Four x86 argument words; comparator is int __cdecl(const void*, const void*) with signed ordering and two real array-element pointers. Equal-element relative order is unspecified.",
+    "profile": "Use existing guest callbacks, memory and CRT error/invalid-parameter owners. Checked bounded in-place sorting must call the real guest comparator; unavailable input/range profiles warn and fail without fabricated sorted output."
+  },
+  "byte_stream_output": {
+    "header": "ucrt/stdio.h:221-224,347-350",
+    "header_sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6",
+    "native_oracle_source_sha256": "9faf9f421f48d681fff8516eabb0f80e5c920119b9af07a636a9d428de5b974a",
+    "native_verification": "Authored VC80/90 18-row no-UI probe measures binary fputc unsigned-byte truncation/return, unchanged errno/DOS/LastError, rb write EOF with errno9 and preserved DOS/LastError, and NULL returning-invalid-handler behavior. Guest FILE metadata remains in the existing stream owner; explicit binary streams write one real byte. Text/Unicode orientation, closed/unknown/pseudo streams and unmeasured legacy NULL behavior warn/fail. No complete native buffering, FILE field, ferror or orientation equivalence is asserted.",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fputc-fputwc",
+    "scope": "Three existing CRT aliases: int __cdecl fputc/putc(int character, FILE* stream), two x86 argument words. Character is converted to unsigned char; success returns that byte and failure returns EOF(-1).",
+    "profile": "Use existing shared FILE, binary write and CRT error owners. Unsupported text/orientation or non-owned/pseudo-stream profiles must explicitly warn and fail; do not invent a FILE layout or a private stream table."
+  },
+  "legacy_memory_compare": {
+    "header": "ucrt/corecrt_memory.h:28-32",
+    "header_sha256": "18ca520416579183bc369c0a8e555914db5c7577075b9359173fc6bc45595560",
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memicmp-memicmp-l",
+    "projection": "int __cdecl _memicmp(void const*, void const*, size_t), three x86 argument words. Only the observed MSVCRT profile is advertised; the locale uses the existing module-owned LC_CTYPE byte casing and comparison consumes exactly count bytes, including embedded NULs.",
+    "native_msvcrt_sha256": "23a918921c545140d189ce6dc68590bacdeb0ab2f3e3a9a2d722c5aff45ce64f",
+    "native_probe_source_sha256": "db71986db47eac0c9fa03cc6719f7bf9ff3084387d4b27614dc24ad691225171",
+    "native_probe_exe_sha256": "6f811d3eac5099a4d8ff33352618672867515579931ccd7e18683d5e7e3a0523",
+    "native_verification": "Authored x86 MSVCRT probe, 60 cases across initial C, CP932/936/1252 and restored C. C normalizes nonzero results to -1/+1; installed non-C profiles return the unsigned lowercase-byte difference. Zero count returns0 even with NULL buffers; positive-count NULL returns INT_MAX and errno22, preserving DOS errno/LastError. Embedded NUL bytes remain part of the comparison."
+  },
+  "legacy_access": {
+    "headers": [
+      "ucrt/corecrt_io.h:110-113",
+      "ucrt/corecrt_wio.h:95-98"
+    ],
+    "documentation": "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/access-waccess",
+    "projection": "int __cdecl _access(char const*, int) and int __cdecl _waccess(wchar_t const*, int); only the observed legacy msvcrt profile is advertised, with two x86 argument words and signed int return.",
+    "native_msvcrt_sha256": "23a918921c545140d189ce6dc68590bacdeb0ab2f3e3a9a2d722c5aff45ce64f",
+    "native_probe_source_sha256": "026416664f01764d555668a55ab60d86df912e657080b81b8c8882ee4b7ea207",
+    "native_probe_exe_sha256": "c458d6d8398e50325edd7c6b752dd548301be349c5412407857a58a578b5da10",
+    "native_verification": "Authored x86 MSVCRT probe, 112 cases: success preserves errno, DOS errno and LastError; missing leaf/parent set errno2 with DOS/LastError2/3; empty paths report errno2/DOS3; read-only write checks set errno13/DOS5 while preserving LastError. This legacy runtime accepts modes0..15 and rejects NULL or other modes with errno22/DOS0 while preserving LastError, unlike modern invalid-parameter-handler documentation. Guest access queries borrow the common VFS attribute view, so isolated resource layers remain writable through copy-on-write and synthetic system files remain read-only."
+  },
+  "scalar_rounding": {
+    "header": "ucrt/corecrt_math.h:512,530,539",
+    "header_sha256": "ca2f0f25b2e07b3613984efd1135dd9f1d0786fabaa56da2ba3c83b1a23eb918",
+    "scope": "floor/ceil/fabs for three CRT aliases, double __cdecl(double), exactly two32-bit argument words and x87 double return; genuine f64 kind, not a u64 parameter alias",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/floor-floorf-floorl",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ceil-ceilf-ceill",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fabs-fabsf-fabsl"
+    ],
+    "native_oracle_source_sha256": "fffaf19a1e0de2acd6f263f4d4a042974ba2133ea5b60e2c4bac6631fd534a33",
+    "native_verification": "Authored VC80 probe measures 45 cases: finite rounding, signed zero, infinities, quiet-NaN payload/sign and EDOM, x87 rounding/control preservation, signaling-NaN invalid status and fabs denormal status. Guest tests cover typed binary64 arguments, x87 return and lower stack, caller stack cleanup and shared error ownership. Signaling-NaN and subnormal fabs status/exception handling remain qualified unsupported failures; custom matherr callbacks are outside the existing CRT profile."
+  },
+  "binary64_power_and_hypotenuse": {
+    "header": "ucrt/corecrt_math.h",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/pow-powf-powl",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/hypot-hypotf-hypotl-hypot-hypotf-hypotl"
+    ],
+    "projection": "double __cdecl pow(double, double) and _hypot(double, double): four x86 argument words, x87 double return. Only the three legacy CRT aliases.",
+    "profile": "Finite normal operands and results within the _CIpow profile; domain, range and nonfinite CRT error handling warn and fail."
+  },
+  "process_environment": {
+    "headers": {
+      "process.h": {
+        "header": "ucrt/process.h",
+        "sha256": "c11858d0260086e5a61cf0c02d3533ebec6d4ec6133c18967d8b8cfe8231f490"
+      },
+      "corecrt_wprocess.h": {
+        "header": "ucrt/corecrt_wprocess.h",
+        "sha256": "e75c5cdf244070ddcebac8920dd4cc96c33d0e21fdfbc82446c0374950e98487"
+      },
+      "stdlib.h": {
+        "header": "ucrt/stdlib.h",
+        "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c"
+      },
+      "errno.h": {
+        "header": "ucrt/errno.h",
+        "sha256": "c64e8df96f057fdebc0474bd765cee3ae17de34a2b1fc9d197597321f2d1e447"
+      },
+      "stdio.h": {
+        "header": "ucrt/stdio.h",
+        "sha256": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6"
+      },
+      "corecrt_wstdio.h": {
+        "header": "ucrt/corecrt_wstdio.h",
+        "sha256": "a10bbf4667b3aada380a6b80df853f9fbddc3cc691ca57389b3b6759f119e515"
+      }
+    },
+    "package": "Microsoft.Windows.SDK.CPP 10.0.26100.1",
+    "package_url": "https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP/10.0.26100.1",
+    "projection": "Catalog-filtered x86 cdecl process launch, pipe and error-cell declarations. intptr_t is a signed 32-bit integer; list forms retain only the mandatory mode/path/arg0 prefix. Implementations share per-module/thread error cells. Invalid-parameter handling is selected by the CRT version profile.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/system-wsystem",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/spawn-wspawn-functions",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/exec-wexec-functions",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/popen-wpopen",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/pclose",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-errno",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-doserrno"
+    ]
+  },
+  "corecrt_terminate.h": {
+    "header": "ucrt/corecrt_terminate.h",
+    "sha256": "c8dc9a2497bcae0a9084eb1120f25660a575c7957997301c4f017fc44c908f54",
+    "projection": "x86 cdecl zero-word terminate and one-word set_terminate function-pointer parameter/results. Historical C++ aliases retain one-word pointer or int-null argument encodings."
+  },
+  "cpp_runtime_callbacks": {
+    "source": "Microsoft Learn CRT declarations; SDK stdlib.h/corecrt_terminate.h; public x86 decorated-name ABI for legacy aliases and __std_terminate. No header or native code is copied.",
+    "abi": "All entries are x86 cdecl. terminate/unexpected/__std_terminate take no stack arguments and do not return. set_terminate/set_unexpected/_set_se_translator/_set_purecall_handler take one callback pointer and return the previous callback; legacy H overloads take a 32-bit null integer. Getters have zero arguments. _purecall is int(void), nonreturning in this environment. UCRT _o_ wrappers preserve their public target ABI.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-terminate-crt",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/terminate-crt",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-unexpected-crt",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-se-translator",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/purecall",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-purecall-handler",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-purecall-handler"
+    ]
+  },
+  "x86_seh_runtime": {
+    "source": "Microsoft Learn CRT/internal-CRT API documentation and public MSVC x86 EH registration/scope-table ABI. These internal entries are explicitly declared; no implementation code or headers are imported.",
+    "abi": "_except_handler2/3 are four-pointer x86 cdecl EXCEPTION_DISPOSITION functions. _except_handler4_common adds cookie-address and security-check-callback pointers before those four arguments. _global_unwind2 is void cdecl(frame); _local_unwind2 is void cdecl(frame,int state); _local_unwind4 adds a leading cookie-address argument. Filter/finally funclets use establisher+16 as EBP. EH4 cookie-check callbacks receive their checked value in ECX.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/except-handler3",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions",
+      "https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_registration_record",
+      "https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlunwind"
+    ]
+  },
+  "x86_cpp_eh": {
+    "source": "Microsoft Learn _CxxThrowException and __CxxFrameHandler declarations; public MSVC x86 FuncInfo/ThrowInfo ABI. Internal frame handlers receive FuncInfo in EAX in addition to four stack pointers. Metadata is interpreted, never copied as native implementation code.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/cxxthrowexception",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/cxxframehandler",
+      "https://www.openrce.org/articles/full_view/21",
+      "https://devblogs.microsoft.com/oldnewthing/20100730-00/?p=13273"
+    ],
+    "abi": "_CxxThrowException is void __stdcall(void*, _ThrowInfo*). __CxxFrameHandler/2/3 are four-pointer cdecl EXCEPTION_DISPOSITION with FuncInfo in EAX. x86 metadata uses absolute pointers. C++ code 0xe06d7363 carries magic, object, ThrowInfo.",
+    "corroboration": {
+      "source": "Microsoft VC 14.29.30037 ehdata.h, declaration/layout-only mirror. Registration frame, FuncInfo, TryBlockMapEntry and HandlerType fields were checked without importing any header or implementation.",
+      "url": "https://raw.githubusercontent.com/Chuyu-Team/VC-LTL/master/VC/14.29.30037/include/ehdata.h",
+      "sha256": "17f494086d8e9cbc855027a0f798036eb1270dda488e896776c26f2a5c7bc33a"
+    },
+    "jump_buffer": {
+      "url": "https://raw.githubusercontent.com/Chuyu-Team/VC-LTL/master/VC/14.29.30037/include/setjmp.h",
+      "sha256": "95195f814fdacf95114667d73f7d4d8b3fbf33ac711f2c152f682b612c0357d0",
+      "layout": "x86 _JUMP_BUFFER is sixteen DWORDs: Ebp/Ebx/Edi/Esi/Esp/Eip/Registration/TryLevel/Cookie/UnwindFunc/UnwindData[6]. __CxxLongjmpUnwind is a stdcall one-buffer local unwind callback. Compiler C++ UnwindData[0] supplies FuncInfo."
+    },
+    "native_abi_check": {
+      "source": "Microsoft Visual C++ 2008 SP1 Redistributable Security Update, x86 MSVCR90 9.0.30729.6161; Microsoft VCLibs x86 UWPDesktop 14.0.33321.0 VCRuntime140. Only ABI/control-flow observations and hashes are retained; no binary or native code is imported.",
+      "vc90_url": "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe",
+      "vc90_redist_sha256": "8742bcbf24ef328a72d2a27b693cc7071e38d3bb4b9b44dec42aa3d2c8d61d92",
+      "msvcr90_sha256": "8e7fe1a1f3550c479ffd86a77bc9d10686d47f8727025bb891d8f4f0259354c8",
+      "vclibs_url": "https://download.microsoft.com/download/4/7/c/47c6134b-d61f-4024-83bd-b9c9ea951c25/Microsoft.VCLibs.x86.14.00.Desktop.appx",
+      "vcruntime140_sha256": "ca29b6c032a397ee320189b47c4ccd12a914a2730820e5c32c7efbf8c7f2d02c",
+      "observations": "Both x86 __CxxLongjmpUnwind entries use callee cleanup of one stack word and take FuncInfo at jump-buffer +40. Both __CxxQueryExceptionSize entries return sixteen bytes. _EH_prolog takes the frame handler in EAX and creates an x86 C++ registration; _NLG_Return2 is a return boundary preserving incoming registers.",
+      "processing_throw": "VC90 local C++ unwinding increments the processingThrow field before cleanup and decrements after cleanup, including __CxxLongjmpUnwind. _CxxThrowException constructs/raises a record without changing that field. Rethrow retains null object/ThrowInfo arguments in the raised record and frame handlers resolve the active caught object. These are ABI/control-flow observations of the pinned Microsoft binary, not native Windows execution results."
+    }
+  },
+  "versioned_string_operations": {
+    "source": "Windows SDK 10.0.26100.0 ucrt string.h/corecrt_wstring.h and their included VCRuntime string declarations. Existing vcruntime_string.h provenance covers the included declarations.",
+    "headers": {
+      "string.h": {
+        "header": "ucrt/string.h",
+        "sha256": "796b2226809790078984b919542d818ce74190d2110b119f93c2a7c3882b5de5"
+      },
+      "corecrt_wstring.h": {
+        "header": "ucrt/corecrt_wstring.h",
+        "sha256": "63c623a827f102bf51019aa1f6b744add483cd66ed247802e93b5dbc6a7adf12"
+      }
+    },
+    "projection": "Catalog-filtered x86 cdecl strlen/strnlen, strcmp/strncmp, strchr/strrchr/strstr, strcpy/strncpy/strcat/strncat and their wchar_t counterparts. wchar_t is a 16-bit code unit passed as a promoted one-word scalar; size_t and pointers are 32-bit. Byte comparisons use unsigned char.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strlen-wcslen-mbslen-mbslen-l-mbstrlen-mbstrlen-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strnlen-strnlen-s",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strcmp-wcscmp-mbscmp",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strncpy-strncpy-l-wcsncpy-wcsncpy-l-mbsncpy-mbsncpy-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strstr-wcsstr-mbsstr-mbsstr-l"
+    ]
+  },
+  "absent_export_audit": {
+    "scope": "Remove handwritten registrations absent from real Microsoft x86 PE exports. ABI declarations do not imply a DLL export.",
+    "vc80": {
+      "url": "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE",
+      "version": "8.0.50727.6195",
+      "msvcr80_sha256": "c3ac989c8489a23bb96400b1856f5325ffc67e844f04651ea5d61bc20a991c6d",
+      "absent": "time",
+      "present": "_time32, _time64"
+    },
+    "vc90": {
+      "version": "9.0.30729.6161",
+      "msvcr90_sha256": "8e7fe1a1f3550c479ffd86a77bc9d10686d47f8727025bb891d8f4f0259354c8",
+      "absent": "time",
+      "present": "_time32, _time64"
+    },
+    "ucrt_string_contract": {
+      "source": "Microsoft.Windows.SDK.CPP 10.0.26100.0, Redist/ucrt/DLLs/x86/api-ms-win-crt-string-l1-1-0.dll",
+      "sha256": "f7522818c7a5368cb006889f0948979b91b99baba3482a65bb20ef929ba6bd99",
+      "absent": "memchr",
+      "notes": "ucrtbase.dll and vcruntime140.dll retain their actual memchr exports."
+    },
+    "winmd_platform_audit": "The pinned WinMD has no P/Invoke methods whose DLL/name pair matches the refreshed CRT catalog. No SupportedOSPlatform exclusions can be derived for this catalog from WinMD; undocumented internal entries are not excluded by release year alone."
+  },
+  "multibyte_traversal": {
+    "source": "Microsoft Windows SDK 10.0.26100.0",
+    "headers": {
+      "mbctype.h": "d94ae0643bdd31201a2ffd173481164297ff6bee1d8e1ee8bd7d3442640468cf",
+      "mbstring.h": "71641796dab9103f67b47dd127d99bdd37360f6162fa8c63cf93873ebaab7f62"
+    },
+    "scope": "Cataloged non-locale-handle multibyte pointer/count/classification/copy entries and independent _setmbcp/_getmbcp code-page control. Shared locale storage preserves CRT-module ownership and public API-set aliases. Explicit locale handles and thread-locale configuration are separate work.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setmbcp",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/getmbcp",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ismbblead-ismbblead-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ismbslead-ismbstrail-ismbslead-l-ismbstrail-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strlen-wcslen-mbslen-mbslen-l-mbstrlen-mbstrlen-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strinc-wcsinc-mbsinc-mbsinc-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strncnt-wcsncnt-mbsnbcnt-mbsnbcnt-l-mbsnccnt-mbsnccnt-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strnextc-wcsnextc-mbsnextc-mbsnextc-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/mbsnbcpy-mbsnbcpy-l"
+    ],
+    "legacy_utf8": "SDK mbctype.h explicitly identifies UTF-8 as unsupported by earlier CRT versions. The version profile rejects 65001 in legacy CRTs and accepts it in UCRT; its byte-lead classifiers remain false.",
+    "native_boundary_observations": "The pinned VC90 x86 entries return zero counts for a zero limit without dereferencing the input, omit a terminal lead byte from byte/character counts, increment a terminal lead by one byte in _mbsinc, and return its byte value in _mbsnextc. Context-sensitive lead/trail queries return -1 on a match, including a terminator immediately following a dangling lead. These are control-flow observations, not native Windows execution results.",
+    "ucrt_getmbcp": "Microsoft SDK 10.0.26100.0 Redist/ucrt/DLLs/x86/ucrtbase.dll, SHA-256 3d3b868ad1441c46ab0cdaf205927b1da75d458a9a0be74172256460503f49c9: the query returns zero when its DBCS flag is clear."
+  },
+  "crt_process_services": {
+    "source": "Microsoft Windows SDK 10.0.26100.0",
+    "headers": {
+      "process.h": "c11858d0260086e5a61cf0c02d3533ebec6d4ec6133c18967d8b8cfe8231f490",
+      "stdlib.h": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/getpid",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions"
+    ],
+    "abi": "_getpid is cdecl int(void); _sleep is cdecl void(unsigned long). Both consume the existing Windows process/scheduler services through their live public entries. _sleep(0) requests one millisecond, matching the pinned VC90 x86 boundary (the deprecated SDK declaration does not specify the zero-duration edge)."
+  },
+  "export_kind_corrections": {
+    "input": "data/abi/crt-kind-overrides.tsv",
+    "source": "Microsoft Windows SDK 10.0.26100.0, x86 function declarations; PE export-section observations of the pinned Microsoft x86 runtime binaries. The import-library DATA markers intentionally suppress mingw function thunks for locally replaced functions and do not describe their actual DLL storage class. No export names are added by kind correction.",
+    "headers": {
+      "corecrt_math.h": "b3c3a0188db2bf985a5082c787ca1509cb7ce34c48a0b0613ee244f2d3192d1c",
+      "fenv.h": "12e9ee9809314ca1db03e7fb0e36e20cb9052df291c8367d580f600dea7546e3",
+      "float.h": "0fbf87532c053b666940a65360f2488f5b6bb2e601632e32a0f1a8a078d8fdcd",
+      "time.h": "153b6f7fe5f847dea9e586bda3de786118bff9afbd3b710cac4ae5c0023ae5c0"
+    },
+    "native_sections": "The fourteen legacy math entries are in executable .text in VC80 and VC90. The three lgamma and nine fenv entries are in executable .text in SDK x86 UCRT. _HUGE and _iob remain writable .data in VC80/90. Existing native-ABI provenance records the binary hashes; UCRT SHA-256 is 3d3b868ad1441c46ab0cdaf205927b1da75d458a9a0be74172256460503f49c9. _cabs, _tzset and _fpreset are executable .text entries in VC80, VC90 and SDK x86 UCRT."
+  },
+  "versioned_data_cells": {
+    "source": "Cataloged legacy CRT exports. Command-line pointer declarations use the pinned corecrt_startup.h source; internal legacy data uses explicit x86 ABI evidence.",
+    "huge": "Eight-byte IEEE binary64 double, initial positive infinity 0x7ff0000000000000. Pinned VC80 and VC90 PE exports hold these bytes in writable .data. Modern corecrt_math.h provides the corresponding HUGE_VAL expression; its managed-only _HUGE declaration is not claimed as a native legacy header declaration.",
+    "adjust_fdiv": "32-bit int initially zero for the virtual conforming x87 processor; cataloged versions share one descriptor kernel. No Pentium FDIV erratum is modeled.",
+    "command_line": "Each CRT has independent four-byte pointer cells initialized from the existing Win32 ANSI/UTF-16 command-line owner. Public data addresses are real non-executable PE storage, retain guest writes and are identical through static IAT and dynamic lookup."
+  },
+  "shared_heap_fronts": {
+    "header": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_malloc.h",
+    "sha256": "44bd1bb518e730ba0be045f44a4735869e08f7d54ab85c298270770812fcff80",
+    "scope": "Cataloged malloc/calloc/realloc/free/_msize/_expand versions and public heap API-set fronts share the existing process heap and RTL boundaries. Internal _calloc_crt/_malloc_crt policy stays distinct.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/malloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/calloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/realloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/free",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/msize",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/expand"
+    ],
+    "behavior": "Allocation failure and size/product overflow publish ENOMEM. Zero malloc/calloc requests retain a distinct one-byte block; realloc of a nonnull block to zero releases it. _expand uses HEAP_REALLOC_IN_PLACE_ONLY, preserves the original block on failure and retains one byte for a zero request. NULL _msize/_expand calls use the existing version-specific invalid-parameter policy.",
+    "native_boundary": "The pinned VC90 default NT-heap _expand entry normalizes a zero size to one and calls HeapReAlloc with flag 0x10; no alternate heap owner is introduced."
+  },
+  "aligned_heap_fronts": {
+    "header": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_malloc.h",
+    "sha256": "44bd1bb518e730ba0be045f44a4735869e08f7d54ab85c298270770812fcff80",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-malloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-offset-malloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-free",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-msize",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-realloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-offset-realloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-recalloc",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/aligned-offset-recalloc"
+    ],
+    "storage": "A native x86 aligned view stores its backing process-heap pointer at (view & ~3)-4. The existing RTL owner retains allocation, sizing and release. No host address map or separate allocator is introduced.",
+    "boundaries": "Native Microsoft VC80/VC90 accept zero alignment and normalize it to four, unlike pinned UCRT which rejects it; version parameters preserve this difference. Other version profiles follow the documented nonzero power-of-two precondition. Native VC80/VC90/UCRT accept zero-sized aligned requests with offset zero. Aligned size checks NULL and computes backing size minus max(alignment,4), (-offset)&3 and three bytes; alignment/offset must match the allocation.",
+    "resizing": "Replacement allocations preserve the old block on failure and copy its available user bytes before release. Recalloc uses the native aligned-size zeroing boundary. Nonnull zero-sized resizing releases the old backing before alignment/offset validation; product overflow publishes ENOMEM before any resize.",
+    "evidence": "Microsoft SDK declarations and Learn establish public contracts. The pinned native Microsoft x86 runtime binaries listed in the provenance establish guest header geometry, zero input differences and validation order; no native execution or Wine implementation is claimed."
+  },
+  "integer_conversions": {
+    "headers": [
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/stdlib.h",
+        "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c"
+      },
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_wstdlib.h",
+        "sha256": "98b62ac5fb4291961c19ecf5c1b2e641b437f9042054f1a56ebdfd0deb71eca1"
+      }
+    ],
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/atoi-atoi-l-wtoi-wtoi-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/atol-atol-l-wtol-wtol-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/atoll-atoll-l-wtoll-wtoll-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strtol-wcstol-strtol-l-wcstol-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strtoul-strtoul-l-wcstoul-wcstoul-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strtoi64-wcstoi64-strtoi64-l-wcstoi64-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strtoui64-wcstoui64-strtoui64-l-wcstoui64-l"
+    ],
+    "scope": "Cataloged narrow and wide signed/unsigned 32/64-bit conversions without explicit locale handles; one checked prefix kernel uses the existing CRT locale and errno owners.",
+    "behavior": "Saturate to x86-width bounds and publish ERANGE; unsigned negative conversion negates modulo width unless the magnitude overflowed. End pointers advance in bytes or UTF-16 units; no digits reset to the original pointer. NULL/radix failures initialize end before the version-specific parameter path, including full EDX:EAX zero on 64-bit returns.",
+    "native_evidence": "Pinned Microsoft VC90 initializes end before source/radix checks, consumes a 0x prefix even without following digits, and stops overflow scanning early only when no end pointer was requested. Its wide parser accepts the documented Unicode decimal blocks reflected in the shared digit kernel; no machine code is copied or native Windows execution claimed."
+  },
+  "integer_formatting": {
+    "headers": [
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/stdlib.h",
+        "sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c"
+      },
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_wstdlib.h",
+        "sha256": "98b62ac5fb4291961c19ecf5c1b2e641b437f9042054f1a56ebdfd0deb71eca1"
+      }
+    ],
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/itoa-itow",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/itoa-s-itow-s",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/i64toa-s-ui64toa-s-i64tow-s-ui64tow-s"
+    ],
+    "scope": "Cataloged ordinary and secure int/long/unsigned-long/signed-64/unsigned-64 radix output, in byte and UTF-16 forms; one checked output kernel and existing invalid-parameter/errno owners.",
+    "signedness": "Signed inputs have a minus sign only for radix ten. Other legal radices render the unsigned x86-width bit pattern. Digits above nine are lowercase ASCII in both encodings.",
+    "native_evidence": "Pinned Microsoft VC90 secure helpers validate NULL/zero capacity first, clear the first unit, then check minimum capacity before radix. Insufficient capacity retains the reversed digit prefix written before overflow, clears the first unit, invokes the invalid-parameter path with ERANGE and returns ERANGE. Only valid plain radices have a documented contract; out-of-contract radices are rejected through the validation profile."
+  },
+  "runtime_diagnostics": {
+    "abort_header": "Microsoft Windows SDK 10.0.26100.0 ucrt/stdlib.h",
+    "abort_header_sha256": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/abort",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/amsg-exit",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions"
+    ],
+    "internal_abi": "Native Microsoft VC90 establishes void cdecl _amsg_exit(int) from its parameter load and immediate exit status 255. _crt_debugger_hook is void cdecl(int), established by its callers; the body clears an unexported debugger word without reading the input. No Windows native execution is claimed.",
+    "environment": "No debugger or console is attached. The debugger hook has no recipient. Default abort exits with status 3; runtime errors exit with status 255. Both use the existing Windows process owner without draining CRT atexit callbacks; C++ termination shares the abort body."
+  },
+  "signals": {
+    "headers": [
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/signal.h",
+        "sha256": "3ba6c4e39e0996dcb9161b99e3baeb39ca7670beb93c8e63312fed1754e64997"
+      },
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/float.h",
+        "sha256": "0fbf87532c053b666940a65360f2488f5b6bb2e601632e32a0f1a8a078d8fdcd"
+      },
+      {
+        "source": "Microsoft Windows SDK 10.0.26100.0 ucrt/corecrt_startup.h",
+        "sha256": "2e2e27515bfe462435f5222022e5afdc84a50f093f87ade27db8afcaea202cb7"
+      }
+    ],
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/signal",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/raise",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fpecode",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/pxcptinfoptrs"
+    ],
+    "ownership": "Process signal slots live in the existing CRT module owner; SIGILL/SIGFPE/SIGSEGV retain per-thread native exception-table entries. errno, DOS errno, fpecode and exception pointers share one existing module/thread guest allocation and detach lifetime. No external console events are possible in the configured no-console profile.",
+    "native_evidence": "Pinned Microsoft VC90 establishes SIG_GET queries, SIGABRT 6/22 sharing (while raise retains the original callback argument), process/thread split, pre-call handler reset, explicit FP reason 0x8c, pointer/FPE save-and-restore, and exact fault status mapping. PTD allocation starts zeroed, and its initializer does not change fpecode. Native VC80/VC90/UCRT reserved POSIX numbers 1/3/13/16/17 fail without changing errno. VC80/VC90 invoke invalid-parameter handling for other signal errors; UCRT signal only assigns EINVAL, while its raise invokes validation. Version parameters retain that difference. No native Windows execution is claimed.",
+    "filters": "Legacy _XcptFilter searches ten pinned native fault entries, returns search for default/unknown, continue-execution for ignored/handled and execute-handler for the internal one-shot die action. __CppXcptFilter first rejects non-C++ statuses, then shares this table; the C++ code itself is absent and therefore returns search. No unconditional successful exception handling is fabricated. UCRT _seh_filter_exe uses twelve entries, adding SSE multiple faults/traps with reasons 0x8e/0x8d; _seh_filter_dll retains C++-only gating. The pinned Microsoft UCRT binary establishes both additions."
+  },
+  "termination_families": {
+    "headers": {
+      "stdlib.h": "1576fdb40eb225dff53489db2fd52e41c7bb24f1e621e4a95c2c7f4a7216949c",
+      "process.h": "c11858d0260086e5a61cf0c02d3533ebec6d4ec6133c18967d8b8cfe8231f490",
+      "corecrt_startup.h": "2e2e27515bfe462435f5222022e5afdc84a50f093f87ade27db8afcaea202cb7"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/cexit-c-exit",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/exit-exit-exit",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/quick-exit",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/initterm-initterm-e"
+    ],
+    "projection": "Catalog-filtered x86 cdecl declarations select existing shared callback/initializer implementations across all CRT versions. _Exit shares _exit. UCRT _crt_at_quick_exit/quick_exit retain a separate table in the existing module owner, using the same heap and lock as ordinary callbacks; API-set aliases share UCRT state.",
+    "cleanup": "Full exit/_cexit closes only streams owned by the current CRT after draining callbacks; all currently modeled writes already reach the existing NT owner immediately. _c_exit returns without callbacks or stream flushing/closing. Quick exit drains only its own array and terminates without flushing streams. Process teardown releases both arrays without executing leftover callbacks.",
+    "native_evidence": "Pinned Microsoft VC90 confirms ascending initializer traversal with NULL entries skipped and _initterm_e stopping at the first nonzero result. Documented termination behavior supplies the ordinary/quick distinctions; no native Windows execution is claimed."
+  },
+  "string_edits": {
+    "headers": {
+      "string.h": "796b2226809790078984b919542d818ce74190d2110b119f93c2a7c3882b5de5",
+      "corecrt_wstring.h": "63c623a827f102bf51019aa1f6b744add483cd66ed247802e93b5dbc6a7adf12"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strrev-wcsrev-mbsrev-mbsrev-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strset-wcsset-mbsset-mbsset-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strnset-wcsnset-mbsnset-mbsnset-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strset-s-strset-s-l-wcsset-s-wcsset-s-l-mbsset-s-mbsset-s-l",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strnset-s-strnset-s-l-wcsnset-s-wcsnset-s-l-mbsnset-s-mbsnset-s-l"
+    ],
+    "behavior": "Byte/UTF-16 operations use raw code units and return the original destination. Secure forms incrementally replace at most capacity-1 units, validate the original remaining terminator even after count exhaustion or a zero replacement, then clear only the first unit and report EINVAL if the original string was unterminated. A bounded secure NULL/zero/zero request succeeds; other NULL/zero-capacity inputs validate before touching memory.",
+    "native_evidence": "Pinned Microsoft VC90 byte/wide set routines establish access order, partial modification, EINVAL and the zero-count exception. Pinned UCRT _o_ wrappers establish identical outer x86 cdecl contracts and select the configured single-application global state. No machine code is copied and no native Windows execution is claimed."
+  },
+  "file_mutations": {
+    "headers": {
+      "stdio.h": "06cbab3a501306fdd9176a00a83e5bb92ea4d7863cfd666355743527cf99edc6",
+      "io.h": "fedd480bc429a85abb122962c158cbc5b2f117c3c0ca628db2934ca68f2ee1c1",
+      "corecrt_wio.h": "e6a08ad4c75ef96fd5fafcff334048c4cc610f990f39c15e07c03af14d607197",
+      "corecrt_wstdio.h": "a10bbf4667b3aada380a6b80df853f9fbddc3cc691ca57389b3b6759f119e515"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/remove-wremove",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rename-wrename",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/unlink-wunlink"
+    ],
+    "native_evidence": "Pinned Microsoft VC90 remove/_unlink and wide aliases call DeleteFileA/W; rename calls MoveFileA/W. UCRT wide rename uses MoveFileExW with COPY_ALLOWED. Legacy wrappers test GetLastError itself after false; UCRT preserves failure even when a replacement provider leaves error zero. Native _dosmaperr is cdecl void(unsigned long), writes DOS errno then errno and preserves LastError; its 45-entry first-match table precedes the access-denied and executable-format fallback ranges. No native Windows execution is claimed. UCRT narrow paths convert using the filename code page before the wide call, preserve NULL arguments, and reject malformed multibyte sequences with DOS error 1113/EILSEQ. Its sorted table removes the duplicate handle row and adds this Unicode translation mapping. Narrow rename allocates/converts the source before inspecting the destination, with reverse-order cleanup; this preserves allocation failure precedence over malformed later paths.",
+    "ownership": "All cataloged fronts use the live Windows file entries and existing VFS/native handle owner. UCRT narrow paths use checked conversion through the existing codec, with transient guest buffers allocated/freed through the existing RTL heap boundary. API sets and _o_ wrappers share UCRT state."
+  },
+  "legacy_stdio_data": {
+    "abi": "_iob is twenty 32-byte x86 FILE objects. Offsets are ptr 0, count 4, base 8, flag 12, file 16, charbuf 20, bufsiz 24 and temporary name 28. Byte-array storage in the ABI input records the complete 640-byte extent, with no function calling convention.",
+    "native_evidence": "Pinned Microsoft VC80/VC90 PE data agrees on stdin flags 0x101, a 4096-byte static input buffer, stdout/stderr flags 2 and zeroed remaining objects. VC90 startup walks twenty entries at stride 32, then replaces each standard descriptor with -2 when its OS handle is zero, -1 or -2. Its iob getter returns the actual static array. No native Windows execution is claimed.",
+    "ownership": "Legacy version profiles select the shared FILE layout. The existing guest heap backs each real input buffer with process detach cleanup; writable arrays belong to their synthetic PE data sections. Getters activate only their own DLL and return its original data address, retaining guest modifications. No console or output handle is fabricated.",
+    "modern_scope": "UCRT does not gain a legacy _iob array or legacy getters. Its opaque FILE layout and __acrt_iob_func remain separate work."
+  },
+  "clock_timeb": {
+    "headers": {
+      "sys/timeb.h": "31a7314070ca5bf1992bf714df015a47e55cb564c9248d4e9eb2ad7c9fb43209",
+      "time.h": "153b6f7fe5f847dea9e586bda3de786118bff9afbd3b710cac4ae5c0023ae5c0"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/clock",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ftime-ftime32-ftime64",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/ftime-s-ftime32-s-ftime64-s"
+    ],
+    "clock": "Milliseconds from the existing process clock epoch, independently of host CPU consumption. Pinned VC90 returns the low 32 bits of elapsed milliseconds; UCRT rejects results above signed clock_t maximum. Profiles retain this difference without changing errno or LastError.",
+    "timeb": "x86 timeb32/timeb64 store 4/8-byte seconds followed by millitm, minutes west of UTC and DST shorts. The current fixed-offset Windows timezone supplies the bias and zero DST. Native routines preserve tail padding and write timezone, DST, milliseconds, then time; timeb32 stores the low DWORD rather than rejecting wraparound.",
+    "native_evidence": "Pinned Microsoft VC80/VC90/UCRT establish declarations, field offsets, NULL validation, low-word timeb32 output and clock overflow policy. Native void ftime wrappers share the secure bodies. The existing process clock epoch supplies initialization time for this personality; no native Windows execution is claimed."
+  },
+  "calendar_normalization": {
+    "header": {
+      "time.h": "153b6f7fe5f847dea9e586bda3de786118bff9afbd3b710cac4ae5c0023ae5c0"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/mktime-mktime32-mktime64",
+      "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/mkgmtime-mkgmtime32-mkgmtime64"
+    ],
+    "native_evidence": "Pinned Microsoft VC80/VC90 and UCRT establish cdecl one-pointer arguments, signed EDX:EAX time64 results, year-first validation, observable tm_mon normalization before later failure and ascending nine-DWORD publication. Time32 validates each signed intermediate before later fields can cancel overflow. NULL follows the version validation policy; range errors set EINVAL without invoking its handler. No native Windows execution is claimed.",
+    "limits": "VC90 input tm_year is 69..1101 for time64, UCRT 69..1102; time32 accepts 69..139. Internal UTC helpers accept -43200 seconds. Pinned VC90 UTC/local maxima are 32535291599/32535244799, and UCRT 32536850399/32536799999; these native margins are retained separately from documented ordinary dates. Legacy profiles use the VC90 limits.",
+    "ownership": "Uses the existing Windows Gregorian conversion and fixed-offset timezone, sharing calendar decomposition with time64. Automatic DST stays zero; an explicit positive local tm_isdst applies the native default negative 3600-second daylight bias, then recomputes the calendar. UTC ignores input DST. There is no host timezone or second time owner."
+  }
+}

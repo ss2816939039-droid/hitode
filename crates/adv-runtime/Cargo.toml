@@ -1,0 +1,50 @@
+[package]
+name = "adv-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Guest GDI/DirectDraw software surfaces and a common presentation boundary"
+
+[features]
+default = []
+gpu = ["adv-dx/gpu", "adv-device/gpu"]
+graphics-counters = ["adv-dx/d3d9-counters"]
+media = ["adv-dx/media"]
+
+[dependencies]
+adv-codepage.workspace = true
+adv-abi = { path = "../adv-abi" }
+adv-sync = { path = "../adv-sync" }
+adv-cpu = { path = "../adv-cpu" }
+adv-machine = { path = "../adv-machine" }
+adv-os = { path = "../adv-os" }
+adv-device = { path = "../adv-device" }
+adv-dx = { path = "../adv-dx" }
+adv-pe = { path = "../adv-pe" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder"] }
+
+[target.'cfg(unix)'.dependencies]
+adv-drv = { path = "../adv-drv" }
+adv-nt = { path = "../adv-nt" }
+adv-unix = { path = "../adv-unix" }
+
+[target.'cfg(any(target_vendor = "apple", target_os = "android"))'.dependencies]
+adv-wineserver = { path = "../adv-wineserver" }
+log.workspace = true
+
+[dev-dependencies]
+adv-device = { path = "../adv-device", features = ["test-support"] }
+encoding_rs.workspace = true
+unicorn-engine.workspace = true
+adv-unicorn = { path = "../adv-unicorn" }
+adv-samples = { path = "../adv-samples" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "code_asm"] }
+png = "0.17"
+
+[target.'cfg(any(target_vendor = "apple", target_os = "android"))'.dev-dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

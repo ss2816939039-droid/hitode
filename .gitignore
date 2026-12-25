@@ -1,0 +1,23 @@
+target/
+__pycache__/
+*.pyc
+# never commit samples, traces or captures
+/samples
+*.trace
+*.png
+*.bmp
+# documentation screenshots, checked for personal data before committing
+!docs/images/**/*.png
+# local privacy-scan terms (tools/privacy/scan.py)
+/.privacy-terms
+/dist
+# Local trial packaging and machine-specific launchers
+/tools/windows/package-trial.ps1
+/tools/windows/launch-trial.ps1
+/tools/windows/trial-readme.txt
+.DS_Store
+# Launcher app icons are source assets (apps/adv-launcher/scripts/icons.py);
+# the iOS set stays ignored and is regenerated with the iOS project.
+!/apps/adv-launcher/src-tauri/icons/*.png
+!/apps/adv-launcher/src-tauri/icons/android/*/*.png
+!/apps/adv-launcher/src-tauri/gen/android/app/src/main/res/mipmap-*/*.png

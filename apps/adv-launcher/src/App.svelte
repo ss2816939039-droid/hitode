@@ -1,0 +1,477 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import { fly } from "svelte/transition";
+  import { t, locale } from "./lib/i18n.svelte";
+  import { call, onHostEvent } from "./lib/bridge";
+  import AndroidStorageBanner from "./components/AndroidStorageBanner.svelte";
+  import Icon from "./components/Icon.svelte";
+  import JitBanner from "./components/JitBanner.svelte";
+  import MemoryNotice from "./components/MemoryNotice.svelte";
+  import UnsentNotice from "./components/UnsentNotice.svelte";
+  import UpdateNotice from "./components/UpdateNotice.svelte";
+  import FolderChoice from "./components/FolderChoice.svelte";
+  import GamepadHintBar from "./components/GamepadHintBar.svelte";
+  import SelectSheet from "./components/SelectSheet.svelte";
+  import Sidebar from "./components/Sidebar.svelte";
+  import { androidStorage } from "./lib/android-access.svelte";
+  import { device } from "./lib/device.svelte";
+  import { jit } from "./lib/jit.svelte";
+  import { LibraryView } from "./lib/library.svelte";
+  import { nav } from "./lib/nav.svelte";
+  import { setGameActive } from "./lib/overlay";
+  import { releaseCoverHueMemory } from "./lib/cover-hue";
+  import { skinAttributes } from "./lib/skins";
+  import { appearance, prefs } from "./lib/prefs.svelte";
+  import { cloudSync, startSyncCoordinator } from "./lib/save-sync.svelte";
+  import { spatialNav } from "./lib/spatial-nav.svelte";
+  import { updates } from "./lib/updates.svelte";
+  import Game from "./pages/Game.svelte";
+  import Gamepad from "./pages/Gamepad.svelte";
+  import QuickControls from "./pages/QuickControls.svelte";
+  import GameSaves from "./pages/GameSaves.svelte";
+  import GameStorage from "./pages/GameStorage.svelte";
+  import GameRun from "./pages/GameRun.svelte";
+  import GameSettings from "./pages/GameSettings.svelte";
+  import Import from "./pages/Import.svelte";
+  import Install from "./pages/Install.svelte";
+  import Launch from "./pages/Launch.svelte";
+  import Library from "./pages/Library.svelte";
+  import Network from "./pages/Network.svelte";
+  import Report from "./pages/Report.svelte";
+  import SaveStorage from "./pages/SaveStorage.svelte";
+  import SaveSync from "./pages/SaveSync.svelte";
+  import Scan from "./pages/Scan.svelte";
+  import ScreenshotStorage from "./pages/ScreenshotStorage.svelte";
+  import GalleryLibrary from "./pages/GalleryLibrary.svelte";
+  import CoverManager from "./components/CoverManager.svelte";
+  import SettingsAppearance from "./components/SettingsAppearance.svelte";
+  import Failure from "./pages/Failure.svelte";
+  import Subpage from "./components/Subpage.svelte";
+  import Advanced from "./pages/Advanced.svelte";
+  import Diagnostics from "./pages/Diagnostics.svelte";
+  import Settings from "./pages/Settings.svelte";
+  import Stats from "./pages/Stats.svelte";
+  import WineEnvironment from "./pages/WineEnvironment.svelte";
+  import PhoneGameSettings from "./phone/GameSettings.svelte";
+  import PhoneImport from "./phone/Import.svelte";
+  import PhoneInstall from "./phone/Install.svelte";
+  import PhoneLaunch from "./phone/Launch.svelte";
+  import PhoneLibrary from "./phone/Library.svelte";
+  import PhoneReport from "./phone/Report.svelte";
+  import PhoneScan from "./phone/Scan.svelte";
+
+  let backupError = $state("");
+  const reducedMotion = new MediaQuery("(prefers-reduced-motion: reduce)");
+  $effect(() => onHostEvent<string>("backup_failed", (error) => backupError = error));
+  $effect(() => onHostEvent<string | null>("edge_back", (edge) => {
+    nav.requestBack(edge === "left" || edge === "right" ? edge : undefined);
+  }));
+  $effect(() => {
+    const platform = device.platform;
+    if (platform === "ios" || platform === "android") {
+      const enabled = nav.canGoBack && (platform === "android" || nav.route.name !== "game");
+      void call("set_launcher_back", { enabled }, null).catch(console.error);
+    }
+  });
+
+  let systemDark = $state(matchMedia("(prefers-color-scheme: dark)").matches);
+  $effect(() => {
+    const query = matchMedia("(prefers-color-scheme: dark)");
+    const update = () => (systemDark = query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  });
+
+  const route = $derived(nav.route);
+  /** Screens drawn without the library sidebar. */
+  const fullscreen = $derived(route.name === "failure" || route.name === "launch" || route.name === "report");
+  /**
+   * Flows that keep the phone screens on touch at any width, so resizing the
+   * window mid-flow restyles them instead of starting them over.
+   */
+  const flow = $derived(route.name === "launch" || route.name === "report" || route.name === "scan" || route.name === "import");
+  const phonePage = $derived(device.phone || (device.touch && flow));
+  const gallery = $derived(route.name === "library" && appearance.gallery);
+  const sidebar = $derived(!device.phone && !fullscreen && !gallery);
+
+  $effect(() => {
+    const root = document.documentElement;
+    root.lang = locale() === "zh" ? "zh-CN" : locale();
+    root.dataset.theme = prefs.theme === "system" ? (systemDark ? "dark" : "light") : prefs.theme;
+    Object.assign(root.dataset, skinAttributes(appearance.skin, prefs.backdrop));
+    root.dataset.accent = prefs.accent;
+    root.dataset.screen = route.name;
+    root.dataset.platform = device.platform;
+    root.dataset.device = phonePage ? "phone" : "desktop";
+    if (device.touch) root.dataset.touch = "";
+    else delete root.dataset.touch;
+    if (device.simulated) root.dataset.simulated = "";
+  });
+
+  $effect(() => {
+    if (device.platform === "macos") void call("set_menu_language", { language: locale() }, null).catch(console.error);
+  });
+
+  $effect(() => {
+    const inGame = route.name === "game";
+    setGameActive(inGame);
+    if (inGame) releaseCoverHueMemory();
+  });
+  $effect(() => {
+    const onHide = () => {
+      if (document.hidden) releaseCoverHueMemory();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  });
+  $effect(() => spatialNav.install());
+  $effect(() => {
+    if (!prefs.autoCheckUpdates || route.name !== "library") return;
+    const check = () => {
+      if (!document.hidden) untrack(() => void updates.check(true));
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    return () => document.removeEventListener("visibilitychange", check);
+  });
+  // A game started before JIT is ready runs interpreted to its end.
+  $effect(() => {
+    if (jit.active) jit.start();
+  });
+  $effect(() => {
+    if (device.platform === "android") void androidStorage.refresh();
+  });
+  $effect(() => {
+    void call("set_tracking", { enabled: prefs.trackPlayTime }, null).catch(console.error);
+  });
+  $effect(() =>
+    startSyncCoordinator(() => nav.route.name === "game" || nav.route.name === "launch"),
+  );
+</script>
+
+{#if jit.active && jit.memoryMissing && !prefs.memoryNoticeSeen}<MemoryNotice />{/if}
+{#if backupError}
+  <div class="backup-error" role="alert" transition:fly={{ y: -12, duration: reducedMotion.current ? 0 : 200 }}>
+    <span class="backup-icon"><Icon name="warning" size={16} stroke={1.5} /></span>
+    <span class="backup-msg">{backupError}</span>
+    <button type="button" class="quiet" onclick={() => (backupError = "")}>{t("关闭")}</button>
+  </div>
+{/if}
+{#if cloudSync.toast && route.name !== "game"}
+  {@const toast = cloudSync.toast}
+  <div
+    class="sync-toast"
+    role={toast.kind === "failed" || toast.kind === "conflict" ? "alert" : "status"}
+    transition:fly={{ y: 14, duration: 180 }}
+  >
+    <span
+      class="sync-toast-dot"
+      class:uploading={toast.kind === "uploading"}
+      class:ok={toast.kind === "succeeded"}
+      class:warn={toast.kind === "failed" && toast.reason !== "auth"}
+      class:danger={toast.kind === "conflict" || (toast.kind === "failed" && toast.reason === "auth")}
+      aria-hidden="true"
+    ></span>
+    <span class="sync-toast-msg ellipsis">
+      {#if toast.kind === "uploading"}
+        {t("正在上传存档…")}
+      {:else if toast.kind === "succeeded"}
+        {t("已同步到云端")}
+      {:else if toast.kind === "conflict"}
+        {t("检测到存档同步冲突")}
+      {:else}
+        {t("本机已保存，暂未上传")}
+      {/if}
+    </span>
+    {#if toast.kind === "failed" && toast.reason === "auth"}
+      <button
+        type="button"
+        class="quiet sync-toast-act"
+        onclick={() => {
+          cloudSync.dismissToast();
+          nav.go({ name: "save-sync" });
+        }}
+      >
+        {t("设置")}
+      </button>
+    {:else if toast.kind === "failed"}
+      <button
+        type="button"
+        class="quiet sync-toast-act"
+        disabled={cloudSync.retrying}
+        onclick={() => void cloudSync.retryPending(false, toast.gameId)}
+      >
+        {t("重试")}
+      </button>
+    {:else if toast.kind === "conflict"}
+      <button
+        type="button"
+        class="quiet sync-toast-act"
+        onclick={() => {
+          const id = toast.gameId;
+          cloudSync.dismissToast();
+          nav.go({ name: "game-saves", gameId: id });
+        }}
+      >
+        {t("处理")}
+      </button>
+    {/if}
+    {#if toast.kind === "failed" || toast.kind === "conflict"}
+      <button
+        type="button"
+        class="sync-toast-close"
+        aria-label={t("关闭")}
+        onclick={() => cloudSync.dismissToast()}
+      >
+        <Icon name="close" size={14} stroke={1.6} />
+      </button>
+    {/if}
+  </div>
+{/if}
+
+{#key locale()}
+<FolderChoice />
+<SelectSheet />
+<GamepadHintBar />
+{#if route.name === "game"}
+  <Game gameId={route.gameId} gameView={device.gameView} phone={device.touch} />
+{:else}
+  <!-- One tree for every layout: the sidebar comes and goes around the page,
+       so a page both layouts share stays mounted when the window resizes.
+       Phone pages in a wide window keep a centered column; launch is already
+       centered over its full-bleed backdrop. -->
+  <div class="shell" class:phone={!sidebar}>
+    {#if sidebar}<Sidebar />{/if}
+    <div
+      class="content"
+      class:page={sidebar}
+      class:column={phonePage && !device.phone && route.name !== "launch"}
+      class:inset={device.touch && !phonePage && !gallery}
+    >
+      {#if !phonePage}<JitBanner />{/if}
+      {#if !phonePage && route.name === "library"}<UpdateNotice /><UnsentNotice /><AndroidStorageBanner />{/if}
+      {#if route.name === "library"}
+        {@const view = untrack(() => new LibraryView())}
+        {#if gallery}
+          <GalleryLibrary {view} filter={route.filter} />
+        {:else if phonePage}
+          <PhoneLibrary {view} filter={route.filter} />
+        {:else}
+          <Library {view} filter={route.filter} />
+        {/if}
+      {:else if route.name === "install"}
+        {#key route.gameId}
+          {#if phonePage}<PhoneInstall gameId={route.gameId} />{:else}<Install gameId={route.gameId} />{/if}
+        {/key}
+      {:else if route.name === "stats"}
+        <Stats />
+      {:else if route.name === "import"}
+        {#if phonePage}<PhoneImport />{:else}<Import />{/if}
+      {:else if route.name === "scan"}
+        {#if phonePage}<PhoneScan />{:else}<Scan />{/if}
+      {:else if route.name === "network"}
+        <Network />
+      {:else if route.name === "settings"}
+        <Settings />
+      {:else if route.name === "advanced"}
+        <Advanced />
+      {:else if route.name === "game-advanced"}
+        {#key route.gameId}<Advanced gameId={route.gameId} />{/key}
+      {:else if route.name === "diagnostics"}
+        <Diagnostics />
+      {:else if route.name === "covers"}
+        <Subpage title={t("封面刮削")}><CoverManager /></Subpage>
+      {:else if route.name === "appearance"}
+        <Subpage title={t("外观")}><SettingsAppearance phone={device.phone} /></Subpage>
+      {:else if route.name === "gamepad"}
+        <Gamepad />
+      {:else if route.name === "radial"}
+        <QuickControls />
+      {:else if route.name === "game-storage" || route.name === "game-files"}
+        <GameStorage gameId={route.name === "game-files" ? route.gameId : undefined} />
+      {:else if route.name === "screenshot-storage"}
+        <ScreenshotStorage />
+      {:else if route.name === "save-storage"}
+        <SaveStorage />
+      {:else if route.name === "save-sync"}
+        <SaveSync />
+      {:else if route.name === "game-saves"}
+        <GameSaves gameId={route.gameId} />
+      {:else if route.name === "wine-env"}
+        <WineEnvironment />
+      {:else if route.name === "game-run"}
+        <GameRun gameId={route.gameId} />
+      {:else if route.name === "game-settings"}
+        {#if phonePage}<PhoneGameSettings gameId={route.gameId} />{:else}<GameSettings gameId={route.gameId} />{/if}
+      {:else if route.name === "launch"}
+        {#if phonePage}<PhoneLaunch gameId={route.gameId} />{:else}<Launch gameId={route.gameId} />{/if}
+      {:else if route.name === "failure"}
+        <Failure gameId={route.gameId} />
+      {:else if route.name === "report"}
+        {#if phonePage}<PhoneReport gameId={route.gameId} />{:else}<Report gameId={route.gameId} />{/if}
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{/key}
+
+<style>
+  .backup-error {
+    position: fixed;
+    z-index: 100;
+    top: calc(var(--safe-top) + 16px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(520px, calc(100vw - 32px));
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 10px 10px 14px;
+    border-radius: 12px;
+    background: var(--pop);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.06);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .backup-icon {
+    flex: 0 0 auto;
+    display: grid;
+    color: var(--danger);
+  }
+  .backup-msg {
+    flex: 1;
+    min-width: 0;
+  }
+  .backup-error .quiet {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 15px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .sync-toast {
+    position: fixed;
+    z-index: 95;
+    bottom: calc(var(--safe-bottom) + 18px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(460px, calc(100vw - 32px));
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px 8px 14px;
+    border-radius: 99px;
+    background: var(--pop);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.06);
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .sync-toast-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fg3);
+  }
+  .sync-toast-dot.uploading {
+    background: var(--accent);
+    animation: sync-pulse 1.1s ease-in-out infinite;
+  }
+  .sync-toast-dot.ok {
+    background: var(--ok);
+  }
+  .sync-toast-dot.warn {
+    background: var(--warn);
+  }
+  .sync-toast-dot.danger {
+    background: var(--danger);
+  }
+  @keyframes sync-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  .sync-toast-msg {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sync-toast-act {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 14px;
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .sync-toast-close {
+    all: unset;
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--fg3);
+    cursor: pointer;
+  }
+  .sync-toast-close:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .sync-toast-close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .shell {
+    position: relative;
+    height: 100%;
+    display: flex;
+    background: var(--canvas, var(--bg));
+    color: var(--fg);
+    overflow: hidden;
+  }
+  .shell.phone {
+    flex-direction: column;
+  }
+  .content {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .page {
+    view-transition-name: page;
+  }
+  /* A persistent named layer can prevent Chromium from blurring the covers
+     behind floating controls. Keep it only while capturing and animating. */
+  :global(:root[data-layout="floating"]:not(:active-view-transition)) .page {
+    view-transition-name: none;
+  }
+  .column {
+    align-items: center;
+  }
+  .column > :global(*) {
+    width: 100%;
+    max-width: 720px;
+  }
+  /* Desktop pages on a tablet or an unfolded phone: the status bar and home
+     indicator. */
+  .inset {
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0;
+  }
+</style>

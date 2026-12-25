@@ -1,0 +1,129 @@
+# Scoped x86 declarations omitted by pinned Win32Metadata; source/hash in sdk-source.json.
+quartz.dll	AMGetErrorTextA	stdcall	u32	u32	hr:Windows.Win32.Foundation.HRESULT:i32:1|pbuffer:Windows.Win32.Foundation.PSTR:str8:1|MaxLen:u32:u32:1
+gdi32.dll	EnableEUDC	stdcall	i32	Windows.Win32.Foundation.BOOL	fEnableEUDC:Windows.Win32.Foundation.BOOL:i32:1
+msvfw32.dll	ICInstall	stdcall	i32	Windows.Win32.Foundation.BOOL	fccType:u32:u32:1|fccHandler:u32:u32:1|lParam:i32:i32:1|szDesc:Windows.Win32.Foundation.PSTR:str8:1|wFlags:u32:u32:1
+msvfw32.dll	ICRemove	stdcall	i32	Windows.Win32.Foundation.BOOL	fccType:u32:u32:1|fccHandler:u32:u32:1|wFlags:u32:u32:1
+msvfw32.dll	DrawDibOpen	stdcall	handle	Windows.Win32.Foundation.HANDLE	
+msvfw32.dll	DrawDibClose	stdcall	i32	Windows.Win32.Foundation.BOOL	hdd:Windows.Win32.Foundation.HANDLE:handle:1
+msvfw32.dll	DrawDibDraw	stdcall	i32	Windows.Win32.Foundation.BOOL	hdd:Windows.Win32.Foundation.HANDLE:handle:1|hdc:Windows.Win32.Graphics.Gdi.HDC:handle:1|xDst:i32:i32:1|yDst:i32:i32:1|dxDst:i32:i32:1|dyDst:i32:i32:1|lpbi:Windows.Win32.Graphics.Gdi.BITMAPINFOHEADER*:ptr:1|lpBits:void*:ptr:1|xSrc:i32:i32:1|ySrc:i32:i32:1|dxSrc:i32:i32:1|dySrc:i32:i32:1|wFlags:u32:u32:1
+d3dx9_43.dll	D3DXMatrixMultiply	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pM1:D3DXMATRIX*:ptr:1|pM2:D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXMatrixTranspose	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pM:D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXMatrixScaling	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|sx:FLOAT:f32:1|sy:FLOAT:f32:1|sz:FLOAT:f32:1
+d3dx9_43.dll	D3DXMatrixTranslation	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|x:FLOAT:f32:1|y:FLOAT:f32:1|z:FLOAT:f32:1
+d3dx9_43.dll	D3DXMatrixLookAtLH	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pEye:D3DXVECTOR3*:ptr:1|pAt:D3DXVECTOR3*:ptr:1|pUp:D3DXVECTOR3*:ptr:1
+d3dx9_43.dll	D3DXVec3Project	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV:D3DXVECTOR3*:ptr:1|pViewport:Windows.Win32.Graphics.Direct3D9.D3DVIEWPORT9*:ptr:1|pProjection:D3DXMATRIX*:ptr:1|pView:D3DXMATRIX*:ptr:1|pWorld:D3DXMATRIX*:ptr:1
+ntdll.dll	RtlDosPathNameToNtPathName_U	stdcall	u32	Windows.Win32.Foundation.BOOLEAN	DosFileName:Windows.Win32.Foundation.PCWSTR:str16:1|NtFileName:Windows.Win32.Foundation.UNICODE_STRING*:ptr:1|FilePart:Windows.Win32.Foundation.PWSTR*:ptr:1|RelativeName:void*:ptr:1
+ntdll.dll	ZwCreateFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|AllocationSize:LARGE_INTEGER*:ptr:1|FileAttributes:u32:u32:1|ShareAccess:u32:u32:1|CreateDisposition:u32:u32:1|CreateOptions:u32:u32:1|EaBuffer:void*:ptr:1|EaLength:u32:u32:1
+ntdll.dll	ZwQueryInformationFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|FileInformation:void*:ptr:1|Length:u32:u32:1|FileInformationClass:FILE_INFORMATION_CLASS:i32:1
+ntdll.dll	ZwSetInformationFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|FileInformation:void*:ptr:1|Length:u32:u32:1|FileInformationClass:FILE_INFORMATION_CLASS:i32:1
+ntdll.dll	NtSetInformationFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|FileInformation:void*:ptr:1|Length:u32:u32:1|FileInformationClass:FILE_INFORMATION_CLASS:i32:1
+ntdll.dll	ZwReadFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|Event:Windows.Win32.Foundation.HANDLE:handle:1|ApcRoutine:PIO_APC_ROUTINE:ptr:1|ApcContext:void*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|Buffer:void*:ptr:1|Length:u32:u32:1|ByteOffset:LARGE_INTEGER*:ptr:1|Key:u32*:ptr:1
+ntdll.dll	ZwClose	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Handle:Windows.Win32.Foundation.HANDLE:handle:1
+ntdll.dll	NtAllocateVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void**:ptr:1|ZeroBits:usize:u32:1|RegionSize:usize*:ptr:1|AllocationType:u32:u32:1|Protect:u32:u32:1
+ntdll.dll	ZwAllocateVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void**:ptr:1|ZeroBits:usize:u32:1|RegionSize:usize*:ptr:1|AllocationType:u32:u32:1|Protect:u32:u32:1
+ntdll.dll	NtFreeVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void**:ptr:1|RegionSize:usize*:ptr:1|FreeType:u32:u32:1
+ntdll.dll	NtContinue	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ContextRecord:CONTEXT*:ptr:1|TestAlert:Windows.Win32.Foundation.BOOLEAN:u32:1
+ntdll.dll	ZwFreeVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void**:ptr:1|RegionSize:usize*:ptr:1|FreeType:u32:u32:1
+d3dx9_43.dll	D3DXCreateEffect	stdcall	i32	HRESULT	pDevice:IDirect3DDevice9*:ptr:1|pSrcData:void*:ptr:1|SrcDataLen:UINT:u32:1|pDefines:D3DXMACRO*:ptr:1|pInclude:ID3DXInclude*:ptr:1|Flags:DWORD:u32:1|pPool:ID3DXEffectPool*:ptr:1|ppEffect:ID3DXEffect**:ptr:1|ppCompilationErrors:ID3DXBuffer**:ptr:1
+d3dx9_43.dll	D3DXGetShaderOutputSemantics	stdcall	i32	HRESULT	pFunction:DWORD*:ptr:1|pSemantics:D3DXSEMANTIC*:ptr:1|pCount:UINT*:ptr:1
+d3dx9_43.dll	D3DXMatrixRotationYawPitchRoll	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Yaw:FLOAT:f32:1|Pitch:FLOAT:f32:1|Roll:FLOAT:f32:1
+d3dx9_43.dll	D3DXMatrixRotationY	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_43.dll	D3DXMatrixPerspectiveFovLH	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|fovy:FLOAT:f32:1|Aspect:FLOAT:f32:1|zn:FLOAT:f32:1|zf:FLOAT:f32:1
+d3dx9_43.dll	D3DXVec4Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR4*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXVec3TransformCoord	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV:const D3DXVECTOR3*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXVec3Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR3*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXVec3CatmullRom	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV0:const D3DXVECTOR3*:ptr:1|pV1:const D3DXVECTOR3*:ptr:1|pV2:const D3DXVECTOR3*:ptr:1|pV3:const D3DXVECTOR3*:ptr:1|s:FLOAT:f32:1
+d3dx9_43.dll	D3DXCreateMatrixStack	stdcall	i32	HRESULT	Flags:DWORD:u32:1|ppStack:LPD3DXMATRIXSTACK*:ptr:1
+d3dx9_43.dll	D3DXCreateSprite	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|ppSprite:LPD3DXSPRITE*:ptr:1
+d3dx9_43.dll	D3DXMatrixTransformation2D	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pScalingCenter:const D3DXVECTOR2*:ptr:1|ScalingRotation:FLOAT:f32:1|pScaling:const D3DXVECTOR2*:ptr:1|pRotationCenter:const D3DXVECTOR2*:ptr:1|Rotation:FLOAT:f32:1|pTranslation:const D3DXVECTOR2*:ptr:1
+d3dx9_43.dll	D3DXCreateTextureFromFileInMemoryEx	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|pSrcData:LPCVOID:ptr:1|SrcDataSize:UINT:u32:1|Width:UINT:u32:1|Height:UINT:u32:1|MipLevels:UINT:u32:1|Usage:DWORD:u32:1|Format:D3DFORMAT:i32:1|Pool:D3DPOOL:i32:1|Filter:DWORD:u32:1|MipFilter:DWORD:u32:1|ColorKey:D3DCOLOR:u32:1|pSrcInfo:D3DXIMAGE_INFO*:ptr:1|pPalette:PALETTEENTRY*:ptr:1|ppTexture:LPDIRECT3DTEXTURE9*:ptr:1
+d3dx9_43.dll	D3DXGetImageInfoFromFileInMemory	stdcall	i32	HRESULT	pSrcData:LPCVOID:ptr:1|SrcDataSize:UINT:u32:1|pSrcInfo:D3DXIMAGE_INFO*:ptr:1
+d3dx9_43.dll	D3DXSaveSurfaceToFileInMemory	stdcall	i32	HRESULT	ppDestBuf:LPD3DXBUFFER*:ptr:1|DestFormat:D3DXIMAGE_FILEFORMAT:i32:1|pSrcSurface:LPDIRECT3DSURFACE9:ptr:1|pSrcPalette:const PALETTEENTRY*:ptr:1|pSrcRect:const RECT*:ptr:1
+d3dx9_43.dll	D3DXSaveSurfaceToFileW	stdcall	i32	HRESULT	pDestFile:LPCWSTR:str16:1|DestFormat:D3DXIMAGE_FILEFORMAT:i32:1|pSrcSurface:LPDIRECT3DSURFACE9:ptr:1|pSrcPalette:const PALETTEENTRY*:ptr:1|pSrcRect:const RECT*:ptr:1
+dinput.dll	DirectInputCreateA	stdcall	i32	HRESULT	hinst:Windows.Win32.Foundation.HINSTANCE:handle:1|dwVersion:u32:u32:1|ppDI:void**:ptr:1|punkOuter:void*:ptr:1
+dinput.dll	DirectInputCreateW	stdcall	i32	HRESULT	hinst:Windows.Win32.Foundation.HINSTANCE:handle:1|dwVersion:u32:u32:1|ppDI:void**:ptr:1|punkOuter:void*:ptr:1
+ntdll.dll	NtQuerySection	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	SectionHandle:Windows.Win32.Foundation.HANDLE:handle:1|SectionInformationClass:SECTION_INFORMATION_CLASS:i32:1|SectionInformation:void*:ptr:1|SectionInformationLength:usize:u32:1|ReturnLength:usize*:ptr:1
+ntdll.dll	NtOpenKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1
+ntdll.dll	ZwOpenKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1
+ntdll.dll	NtCreateKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|TitleIndex:u32:u32:1|Class:UNICODE_STRING*:ptr:1|CreateOptions:u32:u32:1|Disposition:u32*:ptr:1
+ntdll.dll	NtQueryKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE:handle:1|KeyInformationClass:KEY_INFORMATION_CLASS:i32:1|KeyInformation:void*:ptr:1|Length:u32:u32:1|ResultLength:u32*:ptr:1
+ntdll.dll	NtQueryObject	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Handle:Windows.Win32.Foundation.HANDLE:handle:1|ObjectInformationClass:OBJECT_INFORMATION_CLASS:i32:1|ObjectInformation:void*:ptr:1|ObjectInformationLength:u32:u32:1|ReturnLength:u32*:ptr:1
+ntdll.dll	NtEnumerateKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE:handle:1|Index:u32:u32:1|KeyInformationClass:KEY_INFORMATION_CLASS:i32:1|KeyInformation:void*:ptr:1|Length:u32:u32:1|ResultLength:u32*:ptr:1
+ntdll.dll	NtEnumerateValueKey	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	KeyHandle:Windows.Win32.Foundation.HANDLE:handle:1|Index:u32:u32:1|KeyValueInformationClass:KEY_VALUE_INFORMATION_CLASS:i32:1|KeyValueInformation:void*:ptr:1|Length:u32:u32:1|ResultLength:u32*:ptr:1
+ntdll.dll	NtSetInformationProcess	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|ProcessInformationClass:PROCESSINFOCLASS:i32:1|ProcessInformation:void*:ptr:1|ProcessInformationLength:u32:u32:1
+ntdll.dll	RtlAcquirePebLock	stdcall	void	void	
+ntdll.dll	RtlReleasePebLock	stdcall	void	void	
+ntdll.dll	NtWriteVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void*:ptr:1|Buffer:void*:ptr:1|NumberOfBytesToWrite:usize:u32:1|NumberOfBytesWritten:usize*:ptr:1
+ntdll.dll	NtReadVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void*:ptr:1|Buffer:void*:ptr:1|NumberOfBytesToRead:usize:u32:1|NumberOfBytesRead:usize*:ptr:1
+ntdll.dll	CsrClientCallServer	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Message:void*:ptr:1|CaptureBuffer:void*:ptr:1|ApiNumber:u32:u32:1|DataLength:u32:u32:1
+ntdll.dll	NtResumeThread	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ThreadHandle:Windows.Win32.Foundation.HANDLE:handle:1|PreviousSuspendCount:u32*:ptr:1
+ntdll.dll	RtlQueryEnvironmentVariable_U	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Environment:void*:ptr:1|Name:UNICODE_STRING*:ptr:1|Value:UNICODE_STRING*:ptr:1
+ntdll.dll	NtQueryFullAttributesFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|FileInformation:FILE_NETWORK_OPEN_INFORMATION*:ptr:1
+ntdll.dll	NtQueryVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void*:ptr:1|MemoryInformationClass:MEMORY_INFORMATION_CLASS:i32:1|MemoryInformation:void*:ptr:1|MemoryInformationLength:usize:u32:1|ReturnLength:usize*:ptr:1
+ntdll.dll	NtDuplicateObject	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	SourceProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|SourceHandle:Windows.Win32.Foundation.HANDLE:handle:1|TargetProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|TargetHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|HandleAttributes:u32:u32:1|Options:u32:u32:1
+ntdll.dll	NtQueryDirectoryFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|Event:Windows.Win32.Foundation.HANDLE:handle:1|ApcRoutine:PIO_APC_ROUTINE:ptr:1|ApcContext:void*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|FileInformation:void*:ptr:1|Length:u32:u32:1|FileInformationClass:FILE_INFORMATION_CLASS:i32:1|ReturnSingleEntry:Windows.Win32.Foundation.BOOLEAN:u32:1|FileName:UNICODE_STRING*:ptr:1|RestartScan:Windows.Win32.Foundation.BOOLEAN:u32:1
+ntdll.dll	NtQueryAttributesFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|FileInformation:FILE_BASIC_INFORMATION*:ptr:1
+ntdll.dll	NtCreateFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|AllocationSize:LARGE_INTEGER*:ptr:1|FileAttributes:u32:u32:1|ShareAccess:u32:u32:1|CreateDisposition:u32:u32:1|CreateOptions:u32:u32:1|EaBuffer:void*:ptr:1|EaLength:u32:u32:1
+ntdll.dll	NtReadFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|Event:Windows.Win32.Foundation.HANDLE:handle:1|ApcRoutine:PIO_APC_ROUTINE:ptr:1|ApcContext:void*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|Buffer:void*:ptr:1|Length:u32:u32:1|ByteOffset:LARGE_INTEGER*:ptr:1|Key:u32*:ptr:1
+ntdll.dll	NtQueryInformationFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|FileInformation:void*:ptr:1|Length:u32:u32:1|FileInformationClass:FILE_INFORMATION_CLASS:i32:1
+ntdll.dll	RtlSetCurrentDirectory_U	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	PathName:Windows.Win32.Foundation.UNICODE_STRING*:ptr:1
+ntdll.dll	RtlGetCurrentDirectory_U	stdcall	u32	u32	BufferLength:u32:u32:1|Buffer:Windows.Win32.Foundation.PWSTR:str16:1
+ntdll.dll	LdrLockLoaderLock	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Flags:u32:u32:1|Disposition:u32*:ptr:1|Cookie:void**:ptr:1
+ntdll.dll	LdrUnlockLoaderLock	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Flags:u32:u32:1|Cookie:void*:ptr:1
+ntdll.dll	RtlEqualUnicodeString	stdcall	u32	Windows.Win32.Foundation.BOOLEAN	String1:Windows.Win32.Foundation.UNICODE_STRING*:ptr:1|String2:Windows.Win32.Foundation.UNICODE_STRING*:ptr:1|CaseInSensitive:Windows.Win32.Foundation.BOOLEAN:u32:1
+ntdll.dll	RtlInitAnsiString	stdcall	void	void	DestinationString:Windows.Win32.Foundation.ANSI_STRING*:ptr:1|SourceString:Windows.Win32.Foundation.PCSTR:str8:1
+ntdll.dll	LdrGetProcedureAddress	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	DllHandle:void*:ptr:1|ProcedureName:Windows.Win32.Foundation.ANSI_STRING*:ptr:1|ProcedureNumber:u32:u32:1|ProcedureAddress:void**:ptr:1
+kernel32.dll	CreateProcessInternalW	stdcall	i32	Windows.Win32.Foundation.BOOL	hToken:Windows.Win32.Foundation.HANDLE:handle:1|lpApplicationName:Windows.Win32.Foundation.PCWSTR:str16:1|lpCommandLine:Windows.Win32.Foundation.PWSTR:str16:1|lpProcessAttributes:Windows.Win32.Security.SECURITY_ATTRIBUTES*:ptr:1|lpThreadAttributes:Windows.Win32.Security.SECURITY_ATTRIBUTES*:ptr:1|bInheritHandles:Windows.Win32.Foundation.BOOL:i32:1|dwCreationFlags:u32:u32:1|lpEnvironment:void*:ptr:1|lpCurrentDirectory:Windows.Win32.Foundation.PCWSTR:str16:1|lpStartupInfo:STARTUPINFOW*:ptr:1|lpProcessInformation:PROCESS_INFORMATION*:ptr:1|hNewToken:Windows.Win32.Foundation.HANDLE*:ptr:1
+ntdll.dll	NtGetContextThread	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ThreadHandle:Windows.Win32.Foundation.HANDLE:handle:1|ThreadContext:CONTEXT*:ptr:1
+ntdll.dll	NtFlushInstructionCache	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void*:ptr:1|RegionSize:usize:u32:1
+ntdll.dll	NtSetContextThread	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ThreadHandle:Windows.Win32.Foundation.HANDLE:handle:1|ThreadContext:CONTEXT*:ptr:1
+ntdll.dll	LdrLoadDll	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	DllPath:Windows.Win32.Foundation.PCWSTR:str16:1|DllCharacteristics:u32*:ptr:1|DllName:Windows.Win32.Foundation.UNICODE_STRING*:ptr:1|DllHandle:void**:ptr:1
+ntdll.dll	NtDelayExecution	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	Alertable:Windows.Win32.Foundation.BOOLEAN:u32:1|DelayInterval:LARGE_INTEGER*:ptr:1
+ntdll.dll	RtlAllocateHeap	stdcall	ptr	void*	HeapHandle:void*:ptr:1|Flags:u32:u32:1|Size:usize:u32:1
+ntdll.dll	RtlFreeHeap	stdcall	u32	LOGICAL	HeapHandle:void*:ptr:1|Flags:u32:u32:1|BaseAddress:void*:ptr:1
+ntdll.dll	RtlLockHeap	stdcall	u32	Windows.Win32.Foundation.BOOLEAN	HeapHandle:Windows.Win32.Foundation.HANDLE:handle:1
+ntdll.dll	RtlUnlockHeap	stdcall	u32	Windows.Win32.Foundation.BOOLEAN	HeapHandle:Windows.Win32.Foundation.HANDLE:handle:1
+ntdll.dll	NtTerminateProcess	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|ExitStatus:Windows.Win32.Foundation.NTSTATUS:i32:1
+ntdll.dll	ZwTerminateProcess	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|ExitStatus:Windows.Win32.Foundation.NTSTATUS:i32:1
+ntdll.dll	NtOpenThread	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ThreadHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|ClientId:CLIENT_ID*:ptr:1
+ntdll.dll	ZwOpenThread	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ThreadHandle:Windows.Win32.Foundation.HANDLE*:ptr:1|DesiredAccess:u32:u32:1|ObjectAttributes:OBJECT_ATTRIBUTES*:ptr:1|ClientId:CLIENT_ID*:ptr:1
+ntdll.dll	LdrShutdownProcess	stdcall	void	void	
+ntdll.dll	ZwQueryVirtualMemory	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	ProcessHandle:Windows.Win32.Foundation.HANDLE:handle:1|BaseAddress:void*:ptr:1|MemoryInformationClass:MEMORY_INFORMATION_CLASS:i32:1|MemoryInformation:void*:ptr:1|MemoryInformationLength:usize:u32:1|ReturnLength:usize*:ptr:1
+ntdll.dll	NtWriteFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|Event:Windows.Win32.Foundation.HANDLE:handle:1|ApcRoutine:PIO_APC_ROUTINE:ptr:1|ApcContext:void*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|Buffer:void*:ptr:1|Length:u32:u32:1|ByteOffset:LARGE_INTEGER*:ptr:1|Key:u32*:ptr:1
+ntdll.dll	ZwWriteFile	stdcall	i32	Windows.Win32.Foundation.NTSTATUS	FileHandle:Windows.Win32.Foundation.HANDLE:handle:1|Event:Windows.Win32.Foundation.HANDLE:handle:1|ApcRoutine:PIO_APC_ROUTINE:ptr:1|ApcContext:void*:ptr:1|IoStatusBlock:IO_STATUS_BLOCK*:ptr:1|Buffer:void*:ptr:1|Length:u32:u32:1|ByteOffset:LARGE_INTEGER*:ptr:1|Key:u32*:ptr:1
+d3dx9_29.dll	D3DXCreateTexture	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|Width:UINT:u32:1|Height:UINT:u32:1|MipLevels:UINT:u32:1|Usage:DWORD:u32:1|Format:D3DFORMAT:i32:1|Pool:D3DPOOL:i32:1|ppTexture:LPDIRECT3DTEXTURE9*:ptr:1
+d3dx9_29.dll	D3DXCheckTextureRequirements	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|pWidth:UINT*:ptr:1|pHeight:UINT*:ptr:1|pNumMipLevels:UINT*:ptr:1|Usage:DWORD:u32:1|pFormat:D3DFORMAT*:ptr:1|Pool:D3DPOOL:i32:1
+d3dx9_43.dll	D3DXCreateTexture	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|Width:UINT:u32:1|Height:UINT:u32:1|MipLevels:UINT:u32:1|Usage:DWORD:u32:1|Format:D3DFORMAT:i32:1|Pool:D3DPOOL:i32:1|ppTexture:LPDIRECT3DTEXTURE9*:ptr:1
+d3dx9_43.dll	D3DXCheckTextureRequirements	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|pWidth:UINT*:ptr:1|pHeight:UINT*:ptr:1|pNumMipLevels:UINT*:ptr:1|Usage:DWORD:u32:1|pFormat:D3DFORMAT*:ptr:1|Pool:D3DPOOL:i32:1
+d3dx9_43.dll	D3DXMatrixRotationX	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_43.dll	D3DXMatrixRotationZ	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_43.dll	D3DXVec2Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXVec2TransformCoord	stdcall	ptr	D3DXVECTOR2*	pOut:D3DXVECTOR2*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_43.dll	D3DXVec2TransformNormal	stdcall	ptr	D3DXVECTOR2*	pOut:D3DXVECTOR2*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXMatrixMultiply	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pM1:D3DXMATRIX*:ptr:1|pM2:D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXMatrixTranspose	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pM:D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXMatrixScaling	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|sx:FLOAT:f32:1|sy:FLOAT:f32:1|sz:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixTranslation	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|x:FLOAT:f32:1|y:FLOAT:f32:1|z:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixLookAtLH	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|pEye:D3DXVECTOR3*:ptr:1|pAt:D3DXVECTOR3*:ptr:1|pUp:D3DXVECTOR3*:ptr:1
+d3dx9_29.dll	D3DXVec3Project	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV:D3DXVECTOR3*:ptr:1|pViewport:Windows.Win32.Graphics.Direct3D9.D3DVIEWPORT9*:ptr:1|pProjection:D3DXMATRIX*:ptr:1|pView:D3DXMATRIX*:ptr:1|pWorld:D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXMatrixRotationYawPitchRoll	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Yaw:FLOAT:f32:1|Pitch:FLOAT:f32:1|Roll:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixRotationY	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixPerspectiveFovLH	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|fovy:FLOAT:f32:1|Aspect:FLOAT:f32:1|zn:FLOAT:f32:1|zf:FLOAT:f32:1
+d3dx9_29.dll	D3DXVec4Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR4*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXVec3TransformCoord	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV:const D3DXVECTOR3*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXVec3Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR3*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXVec3CatmullRom	stdcall	ptr	D3DXVECTOR3*	pOut:D3DXVECTOR3*:ptr:1|pV0:const D3DXVECTOR3*:ptr:1|pV1:const D3DXVECTOR3*:ptr:1|pV2:const D3DXVECTOR3*:ptr:1|pV3:const D3DXVECTOR3*:ptr:1|s:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixRotationX	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_29.dll	D3DXMatrixRotationZ	stdcall	ptr	D3DXMATRIX*	pOut:D3DXMATRIX*:ptr:1|Angle:FLOAT:f32:1
+d3dx9_29.dll	D3DXVec2Transform	stdcall	ptr	D3DXVECTOR4*	pOut:D3DXVECTOR4*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXVec2TransformCoord	stdcall	ptr	D3DXVECTOR2*	pOut:D3DXVECTOR2*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+d3dx9_29.dll	D3DXVec2TransformNormal	stdcall	ptr	D3DXVECTOR2*	pOut:D3DXVECTOR2*:ptr:1|pV:const D3DXVECTOR2*:ptr:1|pM:const D3DXMATRIX*:ptr:1
+msvfw32.dll	MCIWndCreateA	cdecl	handle	Windows.Win32.Foundation.HWND	hwndParent:Windows.Win32.Foundation.HWND:handle:1|hInstance:Windows.Win32.Foundation.HINSTANCE:handle:1|dwStyle:u32:u32:1|szFile:Windows.Win32.Foundation.PCSTR:str8:1
+msvfw32.dll	MCIWndCreateW	cdecl	handle	Windows.Win32.Foundation.HWND	hwndParent:Windows.Win32.Foundation.HWND:handle:1|hInstance:Windows.Win32.Foundation.HINSTANCE:handle:1|dwStyle:u32:u32:1|szFile:Windows.Win32.Foundation.PCWSTR:str16:1
+msvfw32.dll	MCIWndRegisterClass	cdecl	i32	Windows.Win32.Foundation.BOOL	
+ole32.dll	IsEqualGUID	stdcall	i32	Windows.Win32.Foundation.BOOL	rguid1:System.Guid*:ptr:1|rguid2:System.Guid*:ptr:1
+d3dx9_43.dll	D3DXCreateLine	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|ppLine:LPD3DXLINE*:ptr:1
+d3dx9_43.dll	D3DXCreateSphere	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|Radius:FLOAT:f32:1|Slices:UINT:u32:1|Stacks:UINT:u32:1|ppMesh:LPD3DXMESH*:ptr:1|ppAdjacency:LPD3DXBUFFER*:ptr:1
+d3dx9_43.dll	D3DXCreateTextureFromFileInMemory	stdcall	i32	HRESULT	pDevice:LPDIRECT3DDEVICE9:ptr:1|pSrcData:LPCVOID:ptr:1|SrcDataSize:UINT:u32:1|ppTexture:LPDIRECT3DTEXTURE9*:ptr:1
+d3dx9_43.dll	D3DXLoadMeshFromXInMemory	stdcall	i32	HRESULT	Memory:LPCVOID:ptr:1|SizeOfMemory:DWORD:u32:1|Options:DWORD:u32:1|pD3DDevice:LPDIRECT3DDEVICE9:ptr:1|ppAdjacency:LPD3DXBUFFER*:ptr:1|ppMaterials:LPD3DXBUFFER*:ptr:1|ppEffectInstances:LPD3DXBUFFER*:ptr:1|pNumMaterials:DWORD*:ptr:1|ppMesh:LPD3DXMESH*:ptr:1
+d3d8.dll	Direct3DCreate8	stdcall	ptr	IDirect3D8*	SDKVersion:UINT:u32:1

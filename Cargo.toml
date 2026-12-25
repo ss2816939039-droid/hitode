@@ -1,0 +1,108 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/adv-abi",
+    "crates/adv-abi-macros",
+    "crates/adv-codepage",
+    "crates/adv-cpu",
+    "crates/adv-cpu-core",
+    "crates/adv-cpu-a64",
+    "crates/adv-device",
+    "crates/adv-display",
+    "crates/adv-drv",
+    "crates/adv-dx",
+    "crates/adv-gpu",
+    "crates/adv-machine",
+    "crates/adv-nt",
+    "crates/adv-os",
+    "crates/adv-pe",
+    "crates/adv-report",
+    "crates/adv-runtime",
+    "crates/adv-samples",
+    "crates/adv-shell",
+    "crates/adv-sync",
+    "crates/adv-unicorn",
+    "crates/adv-unix",
+    "crates/adv-wineserver",
+    "apps/adv-run",
+    "apps/adv-jit-helper",
+    "apps/adv-launcher/src-tauri",
+    "tools/release/sign-update",
+]
+exclude = ["vendor/cpal", "vendor/naga", "vendor/symphonia-codec-adpcm"]
+
+[workspace.package]
+version = "0.3.4"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+adv-abi = { path = "crates/adv-abi" }
+adv-codepage = { path = "crates/adv-codepage" }
+adv-pe = { path = "crates/adv-pe" }
+adv-machine = { path = "crates/adv-machine" }
+adv-os = { path = "crates/adv-os" }
+adv-samples = { path = "crates/adv-samples" }
+
+unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_x86"] }
+thiserror = "2"
+log = "0.4"
+encoding_rs = "0.8"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# Line tables keep panic backtraces; full DWARF made each target directory
+# several times larger.
+[profile.dev]
+debug = "line-tables-only"
+
+# Third-party crates are built once and cached, without debug info. Unoptimized,
+# the resampler's FFT makes the DAC tests take minutes.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+
+# Solid runtime compression also runs inside the launcher's build script.
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
+# Optimize cold frontend, reporting, shader-translation and HTTP/TLS crates for
+# size while keeping every CPU, NT, graphics, audio and video crate at level 3.
+[profile.release.package.adv-launcher]
+opt-level = "s"
+[profile.release.package.adv-shell]
+opt-level = "s"
+[profile.release.package.adv-report]
+opt-level = "s"
+[profile.release.package.adv-jit-helper]
+opt-level = "s"
+[profile.release.package.naga]
+opt-level = "s"
+[profile.release.package.reqwest]
+opt-level = "s"
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.aws-lc-rs]
+opt-level = "s"
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
+[profile.release.package.tauri]
+opt-level = "s"
+[profile.release.package.tauri-runtime-wry]
+opt-level = "s"
+[profile.release.package.wry]
+opt-level = "s"
+[profile.release.package.tao]
+opt-level = "s"
+
+[patch.crates-io]
+cpal = { path = "vendor/cpal" }
+naga = { path = "vendor/naga" }
+symphonia-codec-adpcm = { path = "vendor/symphonia-codec-adpcm" }

@@ -1,0 +1,917 @@
+//! The minimal Wine user driver. win32u reports where each window is, and the
+//! assembly answers window geometry from those reports, so a guest window is
+//! associated with what the host presents.
+//!
+//! Wine loads the driver by the name in the display device's
+//! `GraphicsDriver` value. Its DllMain hands win32u the driver's functions;
+//! unset ones keep Wine's null driver behavior. Without explorer's process,
+//! the driver also starts the desktop as explorer would.
+use std::collections::HashMap;
+
+use adv_abi::dll::ModuleImage;
+use adv_abi::{Conv, Env, Outcome, Registry};
+use adv_cpu::backend::{Backend, GuestExt, Prot};
+use adv_machine::Machine;
+use adv_machine::layout::PAGE;
+use adv_nt::process::{Started, module_base, module_export};
+use adv_unix::loader::Libraries;
+
+mod display;
+pub mod input;
+pub mod project;
+mod surface;
+pub use display::DESKTOP;
+pub use surface::{
+    WindowPlane, flush_on_wait, is_base_window, prepare_base, present_plane, window_planes,
+};
+
+/// The driver's file name, the display device's `GraphicsDriver`.
+pub const MODULE: &str = "wineadv.drv";
+/// `WINE_GDI_DRIVER_VERSION` of the vendored Wine.
+const VERSION: u32 = 108;
+/// Offsets in `struct user_driver_funcs` (i386), which is 604 bytes.
+const FUNCS: [(u32, &str); 8] = [
+    (468, "UpdateDisplayDevices"),
+    (476, "CreateWindow"),
+    (484, "DestroyWindow"),
+    (496, "ProcessEvents"),
+    (512, "SetDesktopWindow"),
+    (536, "SetWindowStyle"),
+    (572, "CreateWindowSurface"),
+    (580, "WindowPosChanged"),
+];
+/// Where `struct window_surface_funcs` follows in the same page.
+const SURFACE_FUNCS: u32 = 1024;
+/// Rectangles in `struct window_rects`: window, client, visible.
+const CLIENT_RECT: u32 = 16;
+const VISIBLE_RECT: u32 = 32;
+const SWP_NOMOVE: u32 = 0x2;
+const SWP_NOZORDER: u32 = 0x4;
+const SWP_NOREDRAW: u32 = 0x8;
+const SWP_NOACTIVATE: u32 = 0x10;
+const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+const HWND_BOTTOM: u32 = 1;
+const GWL_STYLE: u32 = -16i32 as u32;
+const SWP_SHOWWINDOW: u32 = 0x40;
+const SWP_HIDEWINDOW: u32 = 0x80;
+const RDW_INVALIDATE: u32 = 0x0001;
+const RDW_ERASE: u32 = 0x0004;
+const RDW_ALLCHILDREN: u32 = 0x0080;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const DESKTOP_CLASS_ATOM: u32 = 32769;
+/// WS_POPUP, WS_CLIPSIBLINGS and WS_CLIPCHILDREN, as explorer creates them.
+const DESKTOP_STYLE: u32 = 0x8600_0000;
+/// `NtUserCallTwoParam_GetVirtualScreenRect`, with `MDT_DEFAULT` (0).
+const GET_VIRTUAL_SCREEN_RECT: u32 = 8;
+const EVENT_ALL_ACCESS: u32 = 0x1f_0003;
+const THREAD_ALL_ACCESS: u32 = 0x1f_ffff;
+const CURRENT_PROCESS: u32 = 0xffff_ffff;
+/// `WaitAny` for NtWaitForMultipleObjects.
+const WAIT_ANY: u32 = 1;
+
+/// What win32u last reported about a window.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// Left, top, right, bottom, in the parent's client coordinates.
+    pub client: [i32; 4],
+    /// The part of the window its surface holds, in the same coordinates.
+    pub extent: [i32; 4],
+    pub visible: bool,
+    /// Client origin on screen for top-level windows.
+    pub origin: (i32, i32),
+    /// The window rectangle, in the same coordinates as `client`.
+    pub outer: [i32; 4],
+    /// The driver surface bound by win32u, or zero for an unbacked window.
+    surface: u32,
+    parent: u32,
+    /// A top-level window's style.
+    style: u32,
+    /// The display mode's size while the window's Direct3D 9 device is in
+    /// exclusive fullscreen.
+    exclusive: Option<(u32, u32)>,
+    /// The next size the guest gives the exclusive window is undone.
+    undo_size: bool,
+    /// The guest context that owns the window.
+    context: adv_machine::CtxId,
+}
+
+/// The windows win32u reported, by handle.
+#[derive(Default)]
+struct Windows(HashMap<u32, Window>);
+
+/// Top-level windows in z-order, front first, as `WindowPosChanged` placed them.
+#[derive(Default)]
+struct Order(Vec<u32>);
+
+impl Order {
+    /// Place `hwnd` after `insert_after`, as SetWindowPos does. A window
+    /// first seen goes to the front, where Wine links a new window.
+    fn place(&mut self, hwnd: u32, insert_after: u32, flags: u32) {
+        let known = self.0.contains(&hwnd);
+        if known && flags & SWP_NOZORDER != 0 {
+            return;
+        }
+        self.0.retain(|&window| window != hwnd);
+        let at = match insert_after {
+            _ if !known && flags & SWP_NOZORDER != 0 => 0,
+            HWND_BOTTOM => self.0.len(),
+            after => self
+                .0
+                .iter()
+                .position(|&window| window == after)
+                .map_or(0, |at| at + 1),
+        };
+        self.0.insert(at, hwnd);
+    }
+}
+
+/// The guest copy of the driver's function table.
+struct Funcs(u32);
+
+pub(super) fn register(registry: &mut Registry) {
+    surface::register(registry);
+    input::register(registry);
+    display::register(registry);
+    registry.add(MODULE, "DllMain", Conv::Stdcall { argc: 3 }, attach);
+    registry.add(
+        MODULE,
+        "CreateWindow",
+        Conv::Cdecl { argc: 1 },
+        |env| match input::init(env) {
+            Ok(()) => {
+                let hwnd = env.arg(0);
+                env.ext
+                    .get_or_default::<Windows>()
+                    .0
+                    .entry(hwnd)
+                    .or_default()
+                    .context = env.context;
+                Outcome::Return(1)
+            }
+            Err(error) => Outcome::Fail(error),
+        },
+    );
+    registry.add(MODULE, "DestroyWindow", Conv::Cdecl { argc: 1 }, |env| {
+        let hwnd = env.arg(0);
+        let affected = surface::plane(env.ext, hwnd).is_some()
+            || input::presented_window(env.ext) == Some(hwnd)
+            || input::front_for(env.ext, hwnd).is_some();
+        env.ext.get_or_default::<Windows>().0.remove(&hwnd);
+        env.ext
+            .get_or_default::<Order>()
+            .0
+            .retain(|&window| window != hwnd);
+        input::forget_window(env.ext, hwnd);
+        project::forget(env.ext, hwnd);
+        if affected
+            && env
+                .ext
+                .try_get::<adv_device::surface::SurfaceStore>()
+                .is_some()
+            && env.ext.try_get::<crate::Provider>().is_some()
+            && let Err(error) = surface::compose(env, None)
+        {
+            return Outcome::Fail(error);
+        }
+        Outcome::Return(0)
+    });
+    registry.add(
+        MODULE,
+        "DesktopThread",
+        Conv::Stdcall { argc: 1 },
+        desktop_thread,
+    );
+    registry.add(
+        MODULE,
+        "SetDesktopWindow",
+        Conv::Cdecl { argc: 1 },
+        set_desktop_window,
+    );
+    registry.add(
+        MODULE,
+        "WindowPosChanged",
+        Conv::Cdecl { argc: 6 },
+        position_changed,
+    );
+    registry.add(
+        MODULE,
+        "SetWindowStyle",
+        Conv::Cdecl { argc: 3 },
+        style_changed,
+    );
+}
+
+/// SetWindowStyle(hwnd, offset, STYLESTRUCT *): enabling or disabling a
+/// window can hand over the base (WINE-GFX-10).
+fn style_changed(env: &mut Env<'_>) -> Outcome {
+    let (hwnd, offset, style) = (env.arg(0), env.arg(1), env.arg(2));
+    if offset != GWL_STYLE {
+        return Outcome::Return(0);
+    }
+    let Ok(new) = env.cpu.read_u32(style + 4) else {
+        return Outcome::Fail("user driver: unreadable STYLESTRUCT".into());
+    };
+    let Some(window) = env.ext.get_mut::<Windows>().0.get_mut(&hwnd) else {
+        return Outcome::Return(0);
+    };
+    window.style = new;
+    match surface::compose(env, None) {
+        Ok(()) => Outcome::Return(0),
+        Err(error) => Outcome::Fail(error),
+    }
+}
+
+/// Write the function table and build the driver's image.
+pub(super) fn image<B: Backend>(machine: &mut Machine<B>) -> Result<ModuleImage, String> {
+    let funcs = machine
+        .sys
+        .vm
+        .alloc(&mut machine.cpu, PAGE, Prot::RW)
+        .map_err(|e| e.to_string())?;
+    for (offset, name) in FUNCS {
+        let entry = machine
+            .sys
+            .thunks
+            .publish(&mut machine.cpu, MODULE, name)
+            .map_err(|e| e.to_string())?;
+        machine
+            .cpu
+            .write_u32(funcs + offset, entry)
+            .map_err(|e| e.to_string())?;
+    }
+    for (index, name) in surface::FUNCS.into_iter().enumerate() {
+        let entry = machine
+            .sys
+            .thunks
+            .publish(&mut machine.cpu, MODULE, name)
+            .map_err(|e| e.to_string())?;
+        machine
+            .cpu
+            .write_u32(funcs + SURFACE_FUNCS + 4 * index as u32, entry)
+            .map_err(|e| e.to_string())?;
+    }
+    machine.ext.insert(Funcs(funcs));
+    let desktop_thread = machine
+        .sys
+        .thunks
+        .publish(&mut machine.cpu, MODULE, "DesktopThread")
+        .map_err(|e| e.to_string())?;
+    machine.ext.insert(DesktopThread(desktop_thread));
+    machine.ext.insert(adv_nt::native::UserServices::default());
+    machine.ext.insert(input::Presentation::default());
+    display::install(machine)?;
+    ModuleImage::build_with_entry(machine, MODULE, Some("DllMain"), &[], &[])
+}
+
+/// DllMain: on process attach, give win32u the function table.
+fn attach(env: &mut Env<'_>) -> Outcome {
+    const DLL_PROCESS_ATTACH: u32 = 1;
+    if env.arg(1) != DLL_PROCESS_ATTACH {
+        return Outcome::Return(1);
+    }
+    // Wine's drivers make this call from their Unix side; here win32u.so is
+    // guest code like the image, so the call goes to it directly.
+    let set = match win32u(env, "__wine_set_user_driver") {
+        Ok(set) => set,
+        Err(error) => return Outcome::Fail(error),
+    };
+    let funcs = env.ext.get::<Funcs>().0;
+    Outcome::call_aligned(env, set, [funcs, VERSION], |_, _| Outcome::Return(1))
+}
+
+/// The address of win32u.so's export `name`, which the driver calls as its
+/// Unix side would.
+fn win32u(env: &Env<'_>, name: &str) -> Result<u32, String> {
+    env.ext
+        .try_get::<Libraries>()
+        .and_then(|libraries| {
+            libraries
+                .0
+                .iter()
+                .find(|library| library.path.ends_with("win32u.so"))?
+                .symbol(name)
+        })
+        .ok_or_else(|| format!("{MODULE}: win32u.so does not export {name}"))
+}
+
+/// The guest `struct window_surface_funcs` of the driver's surfaces.
+fn surface_funcs(env: &Env<'_>) -> u32 {
+    env.ext.get::<Funcs>().0 + SURFACE_FUNCS
+}
+
+/// What win32u last reported about `hwnd`.
+pub fn window(ext: &adv_machine::Ext, hwnd: u32) -> Option<Window> {
+    ext.try_get::<Windows>()?.0.get(&hwnd).copied()
+}
+
+impl Window {
+    pub fn minimized(self) -> bool {
+        self.style & 0x2000_0000 != 0
+    }
+
+    /// The rectangle a front's frames for this window cover, in the same
+    /// coordinates as `client`. Exclusive fullscreen scans out over the whole
+    /// screen, whatever size the guest gives the window (WINE-IN-1).
+    pub fn front_rect(self) -> [i32; 4] {
+        self.exclusive.map_or(self.client, |(width, height)| {
+            [0, 0, width as i32, height as i32]
+        })
+    }
+
+    /// The display mode's size while the window is in exclusive fullscreen.
+    pub fn exclusive(self) -> Option<(u32, u32)> {
+        self.exclusive
+    }
+
+    /// Whether the window is in exclusive fullscreen and fills the screen.
+    pub fn covers_screen(self) -> bool {
+        self.exclusive.is_some() && self.client == self.front_rect()
+    }
+
+    /// The outer rectangle that gives this window the specified client area.
+    pub fn outer_for_client(self, client: [i32; 4]) -> [i32; 4] {
+        std::array::from_fn(|i| client[i] + (self.outer[i] - self.client[i]))
+    }
+}
+
+/// Cover the screen with `hwnd` as a Direct3D 9 device enters exclusive
+/// fullscreen on it, in a display mode of `size`.
+pub fn enter_exclusive(
+    env: &mut Env<'_>,
+    hwnd: u32,
+    size: (u32, u32),
+    then: adv_machine::Continuation,
+) -> Outcome {
+    if let Some(window) = env.ext.get_or_default::<Windows>().0.get_mut(&hwnd) {
+        window.exclusive = Some(size);
+        window.undo_size = false;
+    }
+    let armed = move |env: &mut Env<'_>, resume| {
+        if let Some(window) = env.ext.get_or_default::<Windows>().0.get_mut(&hwnd) {
+            window.undo_size = window.exclusive.is_some();
+        }
+        then(env, resume)
+    };
+    // The first move applies a style the guest changed before, which can
+    // change the frame's size.
+    cover_screen(
+        env,
+        hwnd,
+        Box::new(move |env, _| cover_screen(env, hwnd, Box::new(armed))),
+    )
+}
+
+/// Record that no Direct3D 9 device is in exclusive fullscreen on `hwnd`.
+pub fn leave_exclusive(ext: &mut adv_machine::Ext, hwnd: u32) {
+    if let Some(window) = ext.get_or_default::<Windows>().0.get_mut(&hwnd) {
+        window.exclusive = None;
+        window.undo_size = false;
+    }
+}
+
+fn cover_screen(env: &mut Env<'_>, hwnd: u32, then: adv_machine::Continuation) -> Outcome {
+    match window(env.ext, hwnd) {
+        Some(window) if !window.covers_screen() => {
+            let rect = window.outer_for_client(window.front_rect());
+            set_window_rect(env, hwnd, rect, then)
+        }
+        _ => then(env, adv_machine::Resume::Returned(0)),
+    }
+}
+
+/// Direct3D 9 undoes the first size the guest gives its window in exclusive
+/// fullscreen, once the window's thread handles messages (WINE-IN-1).
+fn undo_guest_size(env: &mut Env<'_>, hwnd: u32, done: input::Done) -> Outcome {
+    let window = env.ext.get_mut::<Windows>().0.get_mut(&hwnd);
+    let Some(window) = window.filter(|window| window.undo_size && !window.minimized()) else {
+        return done(env);
+    };
+    window.undo_size = false;
+    cover_screen(env, hwnd, Box::new(move |env, _| done(env)))
+}
+
+fn set_window_pos(
+    env: &mut Env<'_>,
+    hwnd: u32,
+    rect: [i32; 4],
+    flags: u32,
+    then: adv_machine::Continuation,
+) -> Outcome {
+    let target = module_base(env.cpu, env.sys.peb, "user32.dll")
+        .and_then(|base| module_export(env.cpu, base, "SetWindowPos"));
+    let Some(target) = target else {
+        return then(env, adv_machine::Resume::Returned(0));
+    };
+    let [left, top, right, bottom] = rect;
+    let args = [
+        hwnd,
+        0,
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+        SWP_NOZORDER | SWP_NOACTIVATE | flags,
+    ];
+    Outcome::call(target, args, then)
+}
+
+/// Move and resize a Wine window, preserving its activation and z-order.
+pub fn set_window_rect(
+    env: &mut Env<'_>,
+    hwnd: u32,
+    rect: [i32; 4],
+    then: adv_machine::Continuation,
+) -> Outcome {
+    set_window_pos(env, hwnd, rect, SWP_ASYNCWINDOWPOS, then)
+}
+
+/// Resize a Wine window to a client extent while keeping its position and order.
+pub fn resize_client(
+    env: &mut Env<'_>,
+    hwnd: u32,
+    size: [u32; 2],
+    then: adv_machine::Continuation,
+) -> Outcome {
+    let Some(window) = window(env.ext, hwnd) else {
+        return then(env, adv_machine::Resume::Returned(0));
+    };
+    let [left, top, right, bottom] = window.client;
+    let [x, y, outer_right, outer_bottom] = window.outer;
+    let width = size[0] as i32 + ((outer_right - x) - (right - left)).max(0);
+    let height = size[1] as i32 + ((outer_bottom - y) - (bottom - top)).max(0);
+    set_window_pos(env, hwnd, [0, 0, width, height], SWP_NOMOVE, then)
+}
+
+/// Every window win32u reported, with the guest thread that owns it.
+fn windows(ext: &adv_machine::Ext) -> Vec<(u32, adv_machine::CtxId)> {
+    let mut windows: Vec<_> = ext
+        .try_get::<Windows>()
+        .into_iter()
+        .flat_map(|windows| windows.0.iter())
+        .map(|(&hwnd, window)| (hwnd, window.context))
+        .collect();
+    windows.sort_unstable();
+    windows
+}
+
+/// The desktop window, which presents nothing itself.
+struct Desktop(u32);
+
+/// SetDesktopWindow(hwnd).
+fn set_desktop_window(env: &mut Env<'_>) -> Outcome {
+    let hwnd = env.arg(0);
+    env.ext.insert(Desktop(hwnd));
+    Outcome::Return(0)
+}
+
+fn is_desktop(env: &Env<'_>, hwnd: u32) -> bool {
+    env.ext
+        .try_get::<Desktop>()
+        .is_some_and(|desktop| desktop.0 == hwnd)
+}
+
+/// The guest entry of [`desktop_thread`].
+struct DesktopThread(u32);
+
+/// `PEB.LoaderLock` (i386) and `RTL_CRITICAL_SECTION.OwningThread`.
+const PEB_LOADER_LOCK: u32 = 0xa0;
+const CRITICAL_SECTION_OWNER: u32 = 0xc;
+
+/// The block the thread asking for the desktop shares with the desktop
+/// thread, as the thread's parameter: the event the desktop thread sets once
+/// the desktop is shown, the desktop thread's handle, then the loader lock the
+/// asker lends it and the asker's id, both zero when it holds none. The
+/// event and thread handles are the wait's handle array.
+const START_EVENT: u32 = 0;
+const START_THREAD: u32 = 4;
+const START_LOCK: u32 = 8;
+const START_OWNER: u32 = 12;
+
+/// The loader lock's address when the calling thread holds it, with its id.
+fn held_loader_lock(env: &mut Env<'_>) -> Option<(u32, u32)> {
+    let lock = env.cpu.read_u32(env.sys.peb + PEB_LOADER_LOCK).ok()?;
+    let owner = env.cpu.read_u32(lock + CRITICAL_SECTION_OWNER).ok()?;
+    let tid = adv_nt::server::current_tid(env).ok()?;
+    (owner == tid).then_some((lock, tid))
+}
+
+/// Explorer's desktop startup: a thread of its own creates the desktop, as
+/// explorer's desktop thread does, and the thread that asked for it waits until
+/// it exists. The desktop then answers sent messages whatever the process's
+/// threads do. The thread skips the loader, as explorer's runs outside the
+/// process, so no DLL sees it attach. A caller often asks from a DllMain: it
+/// then lends the loader lock it holds to the desktop thread, which creates
+/// the desktop on its behalf while it waits, and gets it back before it wakes.
+pub(super) fn start_desktop(env: &mut Env<'_>, then: Started) -> Outcome {
+    let ntdll = module_base(env.cpu, env.sys.peb, "ntdll.dll");
+    let export = |name| ntdll.and_then(|base| module_export(env.cpu, base, name));
+    let (Some(create_event), Some(create_thread), Some(wait), Some(close)) = (
+        export("NtCreateEvent"),
+        export("NtCreateThreadEx"),
+        export("NtWaitForMultipleObjects"),
+        export("NtClose"),
+    ) else {
+        return Outcome::Fail(format!("{MODULE}: ntdll.dll is needed"));
+    };
+    let entry = env.ext.get::<DesktopThread>().0;
+    let loan = held_loader_lock(env);
+    let start = match crate::slot(env) {
+        Ok(start) => start,
+        Err(error) => return Outcome::Fail(error),
+    };
+    let (lock, owner) = loan.unwrap_or((0, 0));
+    if let Err(error) = crate::write_words(env, start, &[0, 0, lock, owner]) {
+        return Outcome::Fail(error);
+    }
+    // A notification event, created unsignaled, that the desktop thread sets.
+    let event = [start + START_EVENT, EVENT_ALL_ACCESS, 0, 0, 0];
+    Outcome::call(create_event, event, move |env, status| {
+        if status.value() != 0 {
+            crate::free_slot(env, start);
+            return then(env);
+        }
+        let Ok(event) = env.cpu.read_u32(start + START_EVENT) else {
+            return Outcome::Fail(format!("{MODULE}: unreadable event handle"));
+        };
+        let flags = adv_nt::thread::THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH
+            | adv_nt::thread::THREAD_CREATE_FLAGS_SKIP_LOADER_INIT;
+        let args = [
+            start + START_THREAD,
+            THREAD_ALL_ACCESS,
+            0,
+            CURRENT_PROCESS,
+            entry,
+            start,
+            flags,
+            0,
+            0,
+            0,
+            0,
+        ];
+        Outcome::call(create_thread, args, move |env, status| {
+            if status.value() != 0 {
+                crate::free_slot(env, start);
+                return Outcome::call(close, [event], move |env, _| then(env));
+            }
+            let Ok(thread) = env.cpu.read_u32(start + START_THREAD) else {
+                return Outcome::Fail(format!("{MODULE}: unreadable thread handle"));
+            };
+            // Either the desktop is shown, or its thread ended without
+            // giving the lock back, which the asker then takes back itself.
+            let any = [2, start, WAIT_ANY, 0, 0];
+            Outcome::call(wait, any, move |env, woke| {
+                crate::free_slot(env, start);
+                if woke.value() == 1
+                    && let Some((lock, owner)) = loan
+                    && let Err(error) = env.cpu.write_u32(lock + CRITICAL_SECTION_OWNER, owner)
+                {
+                    return Outcome::Fail(format!("{MODULE}: {error}"));
+                }
+                Outcome::call(close, [event], move |_, _| {
+                    Outcome::call(close, [thread], move |env, _| then(env))
+                })
+            })
+        })
+    })
+}
+
+/// The desktop thread, given the start block of its asker: create
+/// the desktop and message windows, show the desktop over the virtual screen,
+/// then dispatch their messages. The desktop is never a window this process
+/// activates, so showing it does not activate it: the first window the
+/// process activates then receives WM_ACTIVATEAPP, as it would coming from
+/// explorer's thread.
+fn desktop_thread(env: &mut Env<'_>) -> Outcome {
+    let start = env.arg(0);
+    let words = [START_EVENT, START_LOCK, START_OWNER].map(|at| env.cpu.read_u32(start + at));
+    let [Ok(event), Ok(lock), Ok(owner)] = words else {
+        return Outcome::Fail(format!("{MODULE}: unreadable desktop start block"));
+    };
+    let loan = (lock != 0).then_some((lock, owner));
+    if let Some((lock, _)) = loan {
+        let tid = match adv_nt::server::current_tid(env) {
+            Ok(tid) => tid,
+            Err(error) => return Outcome::Fail(format!("{MODULE}: {error:?}")),
+        };
+        if let Err(error) = env.cpu.write_u32(lock + CRITICAL_SECTION_OWNER, tid) {
+            return Outcome::Fail(format!("{MODULE}: {error}"));
+        }
+    }
+    let user32 = module_base(env.cpu, env.sys.peb, "user32.dll");
+    let export = |name| user32.and_then(|base| module_export(env.cpu, base, name));
+    let exports = (|| {
+        Some((
+            export("CreateWindowExW")?,
+            export("SetWindowPos")?,
+            export("SetCursorPos")?,
+            export("GetMessageW")?,
+            export("DispatchMessageW")?,
+        ))
+    })();
+    let set_event = module_base(env.cpu, env.sys.peb, "ntdll.dll")
+        .and_then(|base| module_export(env.cpu, base, "NtSetEvent"));
+    let (Some((create, position, set_cursor, get, dispatch)), Some(set_event), Ok(measure)) =
+        (exports, set_event, win32u(env, "NtUserCallTwoParam"))
+    else {
+        return Outcome::Fail(format!(
+            "{MODULE}: user32.dll, ntdll.dll and win32u.so are needed"
+        ));
+    };
+    let scratch = match crate::slot(env) {
+        Ok(scratch) => scratch,
+        Err(error) => return Outcome::Fail(error),
+    };
+    let message: Vec<u8> = "Message\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    if let Err(error) = env.cpu.write(scratch, &message) {
+        return Outcome::Fail(format!("{MODULE}: {error}"));
+    }
+    let window = |class, size| [0, class, 0, DESKTOP_STYLE, 0, 0, size, size, 0, 0, 0, 0];
+    Outcome::call(create, window(DESKTOP_CLASS_ATOM, 0), move |_, desktop| {
+        let desktop = desktop.value();
+        Outcome::call(create, window(scratch, 100), move |env, _| {
+            Outcome::call_aligned(
+                env,
+                measure,
+                [scratch, 0, GET_VIRTUAL_SCREEN_RECT],
+                move |env, _| {
+                    let [left, top, right, bottom] = match read_rect(env, scratch) {
+                        Ok(rect) => rect,
+                        Err(error) => return Outcome::Fail(error),
+                    };
+                    let (width, height) = ((right - left) as u32, (bottom - top) as u32);
+                    let args = [
+                        desktop,
+                        0,
+                        left as u32,
+                        top as u32,
+                        width,
+                        height,
+                        SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                    ];
+                    Outcome::call(position, args, move |_, _| {
+                        // Start the pointer at the desktop center as Windows does,
+                        // never at (0, 0) where fullscreen top-edge bars auto-open.
+                        let center = [
+                            (left + (width / 2) as i32) as u32,
+                            (top + (height / 2) as i32) as u32,
+                        ];
+                        Outcome::call(set_cursor, center, move |env, _| {
+                            if let Some((lock, owner)) = loan
+                                && let Err(error) =
+                                    env.cpu.write_u32(lock + CRITICAL_SECTION_OWNER, owner)
+                            {
+                                return Outcome::Fail(format!("{MODULE}: {error}"));
+                            }
+                            Outcome::call(set_event, [event, 0], move |_, _| {
+                                dispatch_messages(scratch, get, dispatch)
+                            })
+                        })
+                    })
+                },
+            )
+        })
+    })
+}
+
+/// GetMessageW and DispatchMessageW into `msg` until the queue quits.
+fn dispatch_messages(msg: u32, get: u32, dispatch: u32) -> Outcome {
+    Outcome::call(get, [msg, 0, 0, 0], move |env, got| {
+        if got.value() as i32 <= 0 {
+            crate::free_slot(env, msg);
+            return Outcome::Return(0);
+        }
+        Outcome::call(dispatch, [msg], move |_, _| {
+            dispatch_messages(msg, get, dispatch)
+        })
+    })
+}
+
+fn read_rect(env: &Env<'_>, at: u32) -> Result<[i32; 4], String> {
+    let mut sides = [0; 4];
+    for (index, side) in sides.iter_mut().enumerate() {
+        *side = env
+            .cpu
+            .read_u32(at + 4 * index as u32)
+            .map_err(|e| format!("{MODULE}: {e}"))? as i32;
+    }
+    Ok(sides)
+}
+
+/// WindowPosChanged(hwnd, insert_after, owner_hint, swp_flags, rects, surface).
+fn position_changed(env: &mut Env<'_>) -> Outcome {
+    let (hwnd, insert_after, flags, rects) = (env.arg(0), env.arg(1), env.arg(3), env.arg(4));
+    let surface = env.arg(5);
+    let (outer, client, extent) = match (
+        read_rect(env, rects),
+        read_rect(env, rects + CLIENT_RECT),
+        read_rect(env, rects + VISIBLE_RECT),
+    ) {
+        (Ok(outer), Ok(client), Ok(extent)) => (outer, client, extent),
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+            return Outcome::Fail(error);
+        }
+    };
+    if is_desktop(env, hwnd) {
+        // Keep the desktop invisible and out of z-order, while retaining the
+        // geometry win32u reports for APIs such as EVR that create a D3D9
+        // device against GetDesktopWindow().
+        let window = env
+            .ext
+            .get_or_default::<Windows>()
+            .0
+            .entry(hwnd)
+            .or_default();
+        window.client = client;
+        window.extent = extent;
+        window.outer = outer;
+        window.origin = (client[0], client[1]);
+        return Outcome::Return(0);
+    }
+    let window = env
+        .ext
+        .get_or_default::<Windows>()
+        .0
+        .entry(hwnd)
+        .or_default();
+    window.client = client;
+    window.extent = extent;
+    window.outer = outer;
+    let repaint = window.surface != 0
+        && surface != 0
+        && window.surface != surface
+        && flags & SWP_NOREDRAW == 0;
+    window.surface = surface;
+    let undo_size = window.undo_size && !window.covers_screen();
+    if flags & SWP_SHOWWINDOW != 0 {
+        window.visible = true;
+    }
+    if flags & SWP_HIDEWINDOW != 0 {
+        window.visible = false;
+        project::hidden(env.ext, hwnd);
+    }
+    if undo_size {
+        input::schedule(
+            env.ext,
+            hwnd,
+            Box::new(move |env, done| undo_guest_size(env, hwnd, done)),
+        );
+    }
+    let user32 = adv_nt::process::module_base(env.cpu, env.sys.peb, "user32.dll");
+    let target = |name| user32.and_then(|base| adv_nt::process::module_export(env.cpu, base, name));
+    let (Some(origin), Some(parent), Some(long)) = (
+        target("ClientToScreen"),
+        target("GetAncestor"),
+        target("GetWindowLongW"),
+    ) else {
+        return Outcome::Fail("user driver: missing window geometry exports".into());
+    };
+    let scratch = match crate::slot(env) {
+        Ok(value) => value,
+        Err(error) => return Outcome::Fail(error),
+    };
+    if let Err(error) = crate::write_words(env, scratch, &[0, 0]) {
+        return Outcome::Fail(error);
+    }
+    Outcome::call(origin, [hwnd, scratch], move |env, _| {
+        let point = (
+            env.cpu.read_u32(scratch).unwrap_or(0) as i32,
+            env.cpu.read_u32(scratch + 4).unwrap_or(0) as i32,
+        );
+        crate::free_slot(env, scratch);
+        Outcome::call(parent, [hwnd, 1], move |env, result| {
+            let parent = result.value();
+            let parent = if is_desktop(env, parent) { 0 } else { parent };
+            let window = env.ext.get_mut::<Windows>().0.get_mut(&hwnd).unwrap();
+            window.origin = point;
+            window.parent = parent;
+            let shown = move |env: &mut Env<'_>| {
+                if flags & SWP_SHOWWINDOW != 0 {
+                    project::shown(env, hwnd)
+                } else {
+                    Outcome::Return(0)
+                }
+            };
+            env.ext
+                .get_or_default::<Order>()
+                .place(hwnd, insert_after, flags);
+            if parent != 0 && !surface::needs_compose(env.ext, hwnd) {
+                return shown(env);
+            }
+            Outcome::call(long, [hwnd, GWL_STYLE], move |env, style| {
+                if let Some(window) = env.ext.get_mut::<Windows>().0.get_mut(&hwnd) {
+                    window.style = style.value();
+                    if flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW) == 0 {
+                        window.visible = window.style & WS_VISIBLE != 0;
+                    }
+                }
+                project::close_when_ready(env.ext);
+                if let Err(error) = surface::compose(env, None) {
+                    return Outcome::Fail(error);
+                }
+                // Win32u preserves overlapping pixels, which can include an
+                // obsolete child window. Ask the guest to repaint the surface.
+                if repaint {
+                    return match win32u(env, "NtUserRedrawWindow") {
+                        Ok(redraw) => Outcome::call_aligned(
+                            env,
+                            redraw,
+                            [hwnd, 0, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN],
+                            move |env, _| shown(env),
+                        ),
+                        Err(error) => Outcome::Fail(error),
+                    };
+                }
+                shown(env)
+            })
+        })
+    })
+}
+
+/// Client origin and inherited visibility from the driver's window reports.
+pub fn client_geometry(ext: &adv_machine::Ext, hwnd: u32) -> Option<((i32, i32), bool)> {
+    let window = window(ext, hwnd)?;
+    if window.parent == 0 {
+        return Some((window.origin, window.visible));
+    }
+    let (origin, visible) = client_geometry(ext, window.parent)?;
+    Some((
+        (origin.0 + window.client[0], origin.1 + window.client[1]),
+        visible && window.visible,
+    ))
+}
+/// Post a host service notification through the window owner's Wine queue.
+pub fn post_message(ext: &mut adv_machine::Ext, args: [u32; 4]) {
+    input::schedule(
+        ext,
+        args[0],
+        Box::new(move |env, done| {
+            let target = adv_nt::process::module_base(env.cpu, env.sys.peb, "user32.dll")
+                .and_then(|base| adv_nt::process::module_export(env.cpu, base, "PostMessageW"));
+            match target {
+                Some(target) => Outcome::call(target, args, move |env, _| done(env)),
+                None => Outcome::Fail("user32: missing PostMessageW".into()),
+            }
+        }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adv_cpu::JitCpu;
+    use adv_cpu::backend::{Guest, Reg};
+    use adv_machine::Clock;
+    use adv_machine::layout::PARK_ADDR;
+
+    // spec: WINE-GFX-3, WINE-GFX-5
+    #[test]
+    fn desktop_position_change_records_geometry_without_showing_or_ordering_it() {
+        let mut m = Machine::new(
+            JitCpu::new(PARK_ADDR, false).unwrap(),
+            Registry::default(),
+            Clock::virtual_time(),
+        )
+        .unwrap();
+        let (desktop, rects) = (0x10010, 0x410000);
+        m.cpu.map(rects, PAGE, Prot::RW).unwrap();
+        m.ext.insert(Desktop(desktop));
+        let outer = [0, 0, 2560, 1440];
+        let client = [0, 0, 2560, 1440];
+        let extent = [0, 0, 2560, 1440];
+        for (base, rect) in [(0, outer), (CLIENT_RECT, client), (VISIBLE_RECT, extent)] {
+            for (index, side) in rect.into_iter().enumerate() {
+                m.cpu
+                    .write_u32(rects + base + index as u32 * 4, side as u32)
+                    .unwrap();
+            }
+        }
+        // Win32u passes WindowPosChanged(hwnd, insert_after, owner, flags, rects, surface).
+        let sp = 0x410800;
+        for (index, value) in [0, desktop, 0, 0, SWP_SHOWWINDOW, rects, 0]
+            .into_iter()
+            .enumerate()
+        {
+            m.cpu.write_u32(sp + index as u32 * 4, value).unwrap();
+        }
+        m.cpu.set_reg(Reg::Esp, sp);
+        let mut env = Env {
+            context: m.sys.current,
+            cpu: &mut m.cpu,
+            sys: &mut m.sys,
+            ext: &mut m.ext,
+            thunk: 0,
+        };
+        assert!(matches!(position_changed(&mut env), Outcome::Return(0)));
+        let recorded = window(&m.ext, desktop).expect("desktop window should be recorded");
+        assert_eq!(recorded.outer, outer);
+        assert_eq!(recorded.client, client);
+        assert_eq!(recorded.extent, extent);
+        assert_eq!(recorded.origin, (0, 0));
+        assert!(!recorded.visible);
+        assert_eq!(client_geometry(&m.ext, desktop), Some(((0, 0), false)));
+        assert!(m.ext.try_get::<Order>().is_none());
+    }
+}

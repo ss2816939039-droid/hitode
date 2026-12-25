@@ -1,0 +1,2313 @@
+//! A Wine session: the prefix, the in-process server and the process, and a
+//! run loop that moves the server and host services along with the guest.
+//!
+//! The prefix keeps Wine's state between runs. A new one starts from the
+//! installation's prefix template, what `wineboot --init` makes of an empty
+//! prefix. Its system32 links to the Wine installation's modules, as a prefix
+//! holds them. Outside drive C:, the program directory appears as `Games` on
+//! D: or the next letter free of optical mounts. A Host boots the prefix server once
+//! and keeps its volatile state between games. Game fonts are installed
+//! after wineboot has finished.
+mod debug;
+mod files;
+mod fonts;
+mod host;
+mod hotpatch;
+mod installed;
+mod locale;
+mod probes;
+mod registry;
+pub mod saves;
+pub use adv_cpu::backend::GuestExt;
+pub use adv_drv::user::WindowPlane;
+pub use adv_machine::exception::Checkpoint;
+pub use adv_nt::exception::{
+    DispatchFailure, ExceptionCounts, LastUnsupported, Postmortem, Record, StubGaps, WINE_STUB,
+};
+pub use adv_nt::identity::Images;
+pub use debug::{
+    RawDiagnostics, RawThreadSnapshot, current_stack_addresses, decode_fault_insn,
+    guest_stack_addresses,
+};
+pub use fonts::{game_fonts, prefix_fonts};
+pub use host::Host;
+pub use installed::Installed;
+pub use probes::TextProbe;
+pub use registry::{
+    RegistryReport, RegistryTree, RegistryValue, RegistryWatch, decode_codepage_text,
+    validate_save_registry_root,
+};
+pub use saves::{
+    AnchorPath, CandidateReason, ObservedCandidate, ObservedEntry, PendingSaves, SaveAnchor,
+    SaveEntryKind, SaveObservation, SaveTrackingContext, find_ci_child, is_known_save_dir_name,
+    is_rollup_save_dir_name, is_safe_save_directory, normalize_nfc,
+};
+
+/// Whether the in-process Wine server has been started in this process.
+pub fn server_started() -> bool {
+    adv_wineserver::started()
+}
+
+/// Invalidates cached server directory listings after host-side prefix edits.
+pub fn notify_names_changed() {
+    adv_wineserver::names_changed();
+}
+
+use adv_drv::user::project;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adv_abi::Registry;
+use adv_cpu::{Cpu, backend::Guest};
+use adv_device::surface::SurfaceStore;
+use adv_machine::{HostFn, Machine, RunResult, SliceResult, layout::PARK_ADDR};
+use adv_nt::server::{Connection, Progress, Time};
+use adv_nt::{params::Startup, process};
+use adv_sync::WakeEvent;
+use adv_wineserver::{Clock, Server, State};
+
+/// What a session starts.
+pub struct Config<'a> {
+    /// The Wine installation: `lib/wine/i386-windows`, `i386-unix` and
+    /// `share/wine/nls`.
+    pub dist: &'a Path,
+    /// The player's prefix, which every game shares as one Windows user's
+    /// machine, and the server's runtime files.
+    pub prefix: &'a Path,
+    /// Drive C:, where the player finds what games write outside their
+    /// directory; the prefix's `drive_c` when none.
+    pub drive: Option<&'a Path>,
+    /// The LCID of the system and user locales, which set the ANSI code page.
+    pub locale: u32,
+    /// Host font directories as `;`-separated NT Unix paths. [`HOST_FONTS`]
+    /// selects the portable backend's full system discovery; empty isolates
+    /// the session to fonts installed in its prefix and Wine distribution.
+    pub fonts: &'a str,
+    /// The program on the host whose directory becomes the program drive.
+    /// None when a [`Program`] runs without one, as an installer from a disc.
+    pub exe: Option<&'a Path>,
+    pub width: u32,
+    pub height: u32,
+    pub jit: bool,
+    /// Wine's debug channels, as in `WINEDEBUG`.
+    pub debug: &'a str,
+    /// Where the guest's standard output goes.
+    pub stdout: Option<RawFd>,
+}
+
+/// User settings applied before process startup, independent of the shell.
+#[derive(Default)]
+pub struct SessionOptions {
+    pub fonts: crate::FontOverrides,
+    pub font_files: Vec<PathBuf>,
+    pub cdroms: Vec<(char, PathBuf)>,
+    pub install_dir: Option<PathBuf>,
+    /// The command line after the game executable when it starts normally.
+    pub main_arguments: String,
+    /// Started instead of [`Config::exe`], on the same drives and prefix.
+    pub program: Option<Program>,
+    /// Host files the guest reads with these contents instead; the files
+    /// themselves stay unchanged.
+    pub replacements: Vec<(PathBuf, Vec<u8>)>,
+    /// Supplies the bytes of a game folder whose files are on a server.
+    pub network: Option<std::sync::Arc<adv_nt::file::network::Store>>,
+    /// The Windows its programs see (WINE-SES-4, WINE-SES-5).
+    pub profile: adv_nt::profile::Profile,
+    /// The SoundFont that plays MIDI; none plays the bundled bank.
+    pub sound_bank: Option<PathBuf>,
+}
+
+/// A program a session starts in place of its game: a tool in the program
+/// folder, a disc's setup or a Wine program. Like Explorer, it starts in its
+/// image's directory unless `directory` names another.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub image: Image,
+    /// The command line after the quoted image path.
+    pub arguments: String,
+    /// A DOS directory, relative to the program directory unless absolute.
+    pub directory: Option<String>,
+    /// Receives standard output and error; none leaves the standard
+    /// handles empty, as for a game.
+    pub output: Option<RawFd>,
+    /// Standard input, with output only; none reads nothing.
+    pub input: Option<RawFd>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Image {
+    /// A DOS path on the session's drives; relative paths start at the
+    /// program directory.
+    Guest(String),
+    /// A host file. Inside the program folder or drive C: it keeps that path;
+    /// elsewhere its directory takes the next free drive letter.
+    Host(PathBuf),
+}
+
+impl Program {
+    pub fn new(image: Image) -> Self {
+        Self {
+            image,
+            arguments: String::new(),
+            directory: None,
+            output: None,
+            input: None,
+        }
+    }
+}
+
+/// Where a run of the session stopped.
+#[derive(Debug)]
+pub enum Stop {
+    Exited(u32),
+    /// The time given to the run passed.
+    Paused,
+    Failed(String),
+}
+
+/// Host observations of the session's execution and idle waits.
+#[derive(Default)]
+pub struct ControlMetrics {
+    pub idle_waits: u64,
+    pub wait_time: Duration,
+    pub run_time: Duration,
+}
+
+pub struct Session {
+    pub machine: Machine<Cpu>,
+    /// The original guest PID, independent of which window is in front.
+    pub main_process: u32,
+    pub failed_process: Option<u32>,
+    pub processes_spawned: u32,
+    pub stub_gaps: Rc<RefCell<adv_nt::exception::StubGaps>>,
+    pub wine_logs: Rc<RefCell<adv_nt::unix::WineLogCounts>>,
+    links: Rc<RefCell<adv_nt::unix::Links>>,
+    write_journal: Option<adv_nt::journal::SharedJournal>,
+    save_context: Option<saves::SaveTrackingContext>,
+    last_snapshot_revision: Cell<u64>,
+    pub milestones: std::sync::Arc<adv_device::Milestones>,
+    // Retires clients after the active machine releases its connection.
+    _lease: host::Lease,
+    wake: WakeEvent,
+    audio: adv_device::AudioControl,
+    metrics: ControlMetrics,
+    shared: Shared,
+    settings: Settings,
+    fonts: fonts::Fonts,
+    system: locale::SystemState,
+    finished: Option<u32>,
+    idle: BTreeMap<i32, Option<u64>>,
+    foreground: i32,
+    schedule_cursor: i32,
+    next_process: Option<i32>,
+    delivered: u64,
+    retired_debug: [u64; 8],
+    retired_boundaries: adv_nt::counters::Boundaries,
+    /// The unresolved font families of processes that exited.
+    retired_fonts: std::collections::BTreeSet<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(error) = self
+            .system
+            .restore(&self.shared, &mut self.machine.sys.clock)
+        {
+            eprintln!("{error}");
+        }
+        if let Err(error) = self.fonts.restore(&mut self.machine) {
+            eprintln!("{error}");
+        }
+        // A player's SoundFont can be large; do not hold it between games.
+        adv_device::midi::set_bank(None);
+    }
+}
+
+struct Settings {
+    /// The started image on the host, when it has one.
+    exe: Option<PathBuf>,
+    dist: PathBuf,
+    prefix: PathBuf,
+    drive: PathBuf,
+    locale: u32,
+    profile: adv_nt::profile::Profile,
+    fonts: String,
+    debug: String,
+    width: u32,
+    height: u32,
+    jit: bool,
+    ntdll: Vec<u8>,
+    apisets: Vec<u8>,
+    /// The exports the family maps with NOP hot-patch slack (WINE-SRC-6).
+    hotpatch: adv_nt::hotpatch::Choice,
+}
+
+/// Wine's Unix side, then the graphics fronts and the user driver.
+struct Resolver(Registry);
+
+impl adv_machine::Resolver for Resolver {
+    fn host_fn(&self, module: &str, name: &str) -> Option<HostFn> {
+        adv_unix::Platform
+            .host_fn(module, name)
+            .or_else(|| adv_drv::codec::host_fn(module, name))
+            .or_else(|| self.0.get(module, name))
+    }
+    fn provides(&self, module: &str) -> bool {
+        adv_unix::Platform.provides(module) || self.0.provides(module)
+    }
+}
+
+/// The guest's clocks, as the client last showed them to the server.
+struct GuestClock(Cell<Time>);
+
+impl Clock for GuestClock {
+    fn monotonic(&self) -> u64 {
+        self.0.get().monotonic
+    }
+    fn unix(&self) -> u64 {
+        self.0.get().unix
+    }
+}
+
+struct Driver {
+    server: Server,
+    clock: GuestClock,
+    parked: BTreeMap<i32, Machine<Cpu>>,
+    signals: Vec<(i32, i32, i32)>,
+    generation: u64,
+    deadline: Option<Instant>,
+    guest_deadline: Option<u64>,
+    input: u64,
+    mounts: adv_nt::file::volume::Mounts,
+    #[cfg(test)]
+    resumes: usize,
+}
+
+/// The server, which the session's processes share.
+#[derive(Clone)]
+struct Shared {
+    driver: Rc<RefCell<Driver>>,
+    id: Rc<Cell<i32>>,
+}
+
+struct Trace<'a, 'b> {
+    active: i32,
+    cpu: Option<&'a mut dyn Guest>,
+    parked: &'b mut BTreeMap<i32, Machine<Cpu>>,
+    signals: &'b mut Vec<(i32, i32, i32)>,
+    mounts: &'b adv_nt::file::volume::Mounts,
+    touched_other: bool,
+}
+impl adv_wineserver::Tracing for Trace<'_, '_> {
+    fn read_file(
+        &mut self,
+        fd: i32,
+        offset: u64,
+        bytes: &mut [u8],
+    ) -> Option<std::io::Result<usize>> {
+        self.mounts
+            .reader(fd)
+            .map(|reader| reader.and_then(|reader| reader.read_at(offset, bytes)))
+    }
+    fn signal(&mut self, pid: i32, tid: i32, sig: i32) -> bool {
+        self.signals.push((pid, tid, sig));
+        true
+    }
+    fn read_memory(&mut self, pid: i32, address: u64, bytes: &mut [u8]) -> u32 {
+        let cpu = if pid == self.active {
+            self.cpu.as_deref_mut()
+        } else {
+            self.touched_other = true;
+            self.parked
+                .get_mut(&pid)
+                .map(|m| &mut m.cpu as &mut dyn Guest)
+        };
+        let Some(cpu) = cpu else { return 0xc000_000b };
+        if address > u32::MAX as u64 || bytes.len() > 64 * 1024 * 1024 {
+            return 0xc000_000d;
+        }
+        if cpu.read(address as u32, bytes).is_ok() {
+            0
+        } else {
+            0x8000_000d
+        }
+    }
+    fn write_memory(&mut self, pid: i32, address: u64, bytes: &[u8]) -> u32 {
+        let cpu = if pid == self.active {
+            self.cpu.as_deref_mut()
+        } else {
+            self.touched_other = true;
+            self.parked
+                .get_mut(&pid)
+                .map(|m| &mut m.cpu as &mut dyn Guest)
+        };
+        let Some(cpu) = cpu else { return 0xc000_000b };
+        if address > u32::MAX as u64 || bytes.len() > 64 * 1024 * 1024 {
+            return 0xc000_000d;
+        }
+        if !cpu.accessible(
+            address as u32,
+            bytes.len() as u32,
+            adv_cpu::backend::Prot::WRITE,
+        ) {
+            return 0x8000_000d;
+        }
+        if cpu.write(address as u32, bytes).is_ok() {
+            0
+        } else {
+            0x8000_000d
+        }
+    }
+}
+impl Shared {
+    fn step(&mut self, time: Time, cpu: Option<&mut dyn Guest>) {
+        let mut driver = self.driver.borrow_mut();
+        // spec: SRV-EVENT-2
+        if matches!(driver.server.state(), State::Waiting(delay) if delay != Some(Duration::ZERO))
+            && driver.input == driver.server.input_generation()
+            && driver
+                .deadline
+                .is_none_or(|deadline| deadline > Instant::now())
+            && driver
+                .guest_deadline
+                .is_none_or(|deadline| time.monotonic < deadline)
+            && !driver.server.kernel_ready()
+        {
+            return;
+        }
+        #[cfg(test)]
+        {
+            driver.resumes += 1;
+        }
+        let Driver {
+            server,
+            clock,
+            parked,
+            signals,
+            generation,
+            deadline,
+            guest_deadline,
+            mounts,
+            input,
+            ..
+        } = &mut *driver;
+        clock.0.set(time);
+        let mut trace = Trace {
+            active: self.id.get(),
+            cpu,
+            parked,
+            signals,
+            mounts,
+            touched_other: false,
+        };
+        let state = server.step_with_tracing(clock, &mut trace);
+        if trace.touched_other
+            && let Some(cpu) = trace.cpu
+        {
+            let _ = cpu.attach_memory();
+        }
+        *input = server.input_generation();
+        *generation += 1;
+        *guest_deadline = match state {
+            State::Waiting(Some(delay)) => {
+                Some(time.monotonic.saturating_add(delay.as_nanos() as u64 / 100))
+            }
+            _ => None,
+        };
+        *deadline = match state {
+            State::Waiting(Some(delay)) => Some(Instant::now() + delay),
+            _ => None,
+        };
+    }
+    fn process(&self) -> Self {
+        Self {
+            driver: self.driver.clone(),
+            id: Rc::new(Cell::new(0)),
+        }
+    }
+}
+impl Progress for Shared {
+    fn interrupt_pending(&self) -> bool {
+        !self.driver.borrow().signals.is_empty()
+    }
+    fn run_server(&mut self, time: Time) {
+        self.step(time, None);
+    }
+    fn run_server_for(&mut self, time: Time, cpu: &mut dyn Guest) {
+        self.step(time, Some(cpu));
+    }
+}
+
+/// Where the prefix template is in a Wine installation; see
+/// `tools/wine/prefix-template.sh`.
+const TEMPLATE: &str = "share/hitode/prefix";
+const MODULES: &str = "lib/wine/i386-windows";
+const NTDLL: &str = "lib/wine/i386-windows/ntdll.dll";
+/// How long wineboot may take.
+const BOOT: Duration = Duration::from_secs(120);
+
+/// Copy the template's files and directories under `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Link `target` to `source`, retaining an existing matching link. A stale
+/// link is replaced even when it dangles: mobile app bundles move on every
+/// install, so links into the previous bundle no longer resolve. A change ends
+/// the names revision: lookups cache by link path, so a drive relinked for the
+/// next game must not answer from the last game's listing (WINE-SYS-15).
+pub(super) fn link(source: &Path, target: &Path) -> Result<(), String> {
+    if std::fs::read_link(target).is_ok_and(|existing| existing == source) {
+        return Ok(());
+    }
+    adv_wineserver::names_changed();
+    if target.symlink_metadata().is_ok() {
+        std::fs::remove_file(target).map_err(|e| format!("{}: {e}", target.display()))?;
+    } else if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::os::unix::fs::symlink(source, target).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// Create or refresh the prefix; returns it and drive C:.
+fn prefix(config: &Config<'_>) -> Result<(PathBuf, PathBuf), String> {
+    let prefix = config.prefix.to_owned();
+    let drive = config
+        .drive
+        .map_or_else(|| prefix.join("drive_c"), Path::to_owned);
+    let template = config.dist.join(TEMPLATE);
+    if !template.join("system.reg").is_file() {
+        return Err(format!(
+            "{} has no prefix template; see tools/wine/prefix-template.sh",
+            config.dist.display()
+        ));
+    }
+    if !prefix.join("system.reg").exists() {
+        for file in ["system.reg", "user.reg", "userdef.reg"] {
+            std::fs::create_dir_all(&prefix).map_err(|e| format!("{}: {e}", prefix.display()))?;
+            std::fs::copy(template.join(file), prefix.join(file))
+                .map_err(|e| format!("{}: {e}", prefix.join(file).display()))?;
+        }
+    }
+    std::fs::create_dir_all(&drive).map_err(|e| format!("{}: {e}", drive.display()))?;
+    let template_drive = template.join("drive_c");
+    if template_drive.is_dir() {
+        let entries = std::fs::read_dir(&template_drive)
+            .map_err(|e| format!("{}: {e}", template_drive.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let target = drive.join(entry.file_name());
+            if target.exists() {
+                continue;
+            }
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), &target)
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+        }
+    }
+    let windows = drive.join("windows");
+    for directory in [
+        windows.join("system32"),
+        windows.join("globalization/sorting"),
+        prefix.join("dosdevices"),
+    ] {
+        std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    }
+    match config.drive {
+        Some(drive) => link(drive, &prefix.join("dosdevices/c:"))?,
+        None => link(Path::new("../drive_c"), &prefix.join("dosdevices/c:"))?,
+    }
+    for directory in [MODULES, "share/wine/nls"] {
+        let entries = std::fs::read_dir(config.dist.join(directory))
+            .map_err(|e| format!("{}: {e}", config.dist.join(directory).display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            if directory == MODULES
+                && !cfg!(feature = "gpu")
+                && name.eq_ignore_ascii_case("dxgi.dll")
+            {
+                let target = windows.join("system32").join(&name);
+                if target
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+                {
+                    adv_wineserver::names_changed();
+                    std::fs::remove_file(&target)
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                }
+                continue;
+            }
+            let target = if name == "sortdefault.nls" {
+                windows.join("globalization/sorting").join(name)
+            } else {
+                windows.join("system32").join(name)
+            };
+            link(&entry.path(), &target)?;
+        }
+    }
+    // The modules wine.inf installs as copies elsewhere in drive_c.
+    let links = template.join("links.tsv");
+    let links = std::fs::read_to_string(&links).map_err(|e| format!("{}: {e}", links.display()))?;
+    for line in links.lines() {
+        let (path, module) = line
+            .split_once('\t')
+            .ok_or_else(|| format!("links.tsv: {line}"))?;
+        let path = path
+            .strip_prefix("drive_c/")
+            .ok_or_else(|| format!("links.tsv: {line}"))?;
+        link(&config.dist.join(MODULES).join(module), &drive.join(path))?;
+    }
+    super::dmsynth::ensure_gm_dls(&drive)?;
+    Ok((prefix, drive))
+}
+
+/// A machine for one of the session's processes, with the graphics fronts
+/// and the user driver installed.
+fn new_machine(
+    config: &Config<'_>,
+    drive: &Path,
+    clock: adv_machine::Clock,
+    wake: &WakeEvent,
+    audio: &adv_device::AudioControl,
+    pid: u32,
+) -> Result<Machine<Cpu>, String> {
+    let mut registry = Registry::default();
+    super::register(&mut registry);
+    let cpu = Cpu::new(PARK_ADDR, config.jit).map_err(|e| e.to_string())?;
+    let mut machine = Machine::new(cpu, Resolver(registry), clock).map_err(|e| e.to_string())?;
+    // DirectSound partitions sources and notifications by PID at install time (PROC-DEV-2).
+    machine.sys.set_process_identity(pid)?;
+    machine
+        .cpu
+        .set_waker(wake.clone())
+        .map_err(|e| e.to_string())?;
+    // A program may compute without waiting for as long as it likes, as on
+    // the built-in stack; the backend's default watchdog is for tests.
+    machine.set_execution_budget(None);
+    machine.sys.poll_wake = Some(wake.clone());
+    adv_unix::install(&mut machine);
+    Session::install_codec_kernels(&mut machine, adv_drv::codec::Mode::Native);
+    machine.ext.insert(audio.clone());
+    adv_drv::media::set_wake(&mut machine.ext, wake.clone());
+    super::install(&mut machine, drive, config.width, config.height)?;
+    // Sessions replace this with their configured fonts; booting needs none
+    // and must not wait for system discovery.
+    super::fonts::install(
+        &mut machine,
+        adv_device::text::Text::with_font_directories(&[]),
+        config.locale,
+        Default::default(),
+    );
+    Ok(machine)
+}
+
+/// What every process of the session starts with but its program.
+const ENVIRONMENT: &[(&str, &str)] = &[("SystemDrive", "C:"), ("SystemRoot", r"C:\windows")];
+
+/// The locale whose ANSI code page is `codepage`: ja-JP for 932, zh-CN for
+/// 936, zh-TW for 950, en-US otherwise.
+pub fn locale(codepage: u32) -> u32 {
+    match codepage {
+        932 => 0x411,
+        936 => 0x804,
+        950 => 0x404,
+        _ => 0x409,
+    }
+}
+/// Default host roots, selecting the portable backend's system discovery.
+#[cfg(target_os = "macos")]
+pub const HOST_FONTS: &str = r"\??\unix\System\Library\Fonts"; // privacy: allow the system font directory
+#[cfg(target_os = "ios")]
+pub const HOST_FONTS: &str = r"\??\unix\System\Library\Fonts\Core;\??\unix\System\Library\Fonts\CoreAddition;\??\unix\System\Library\Fonts\LanguageSupport"; // privacy: allow system font directories
+#[cfg(target_os = "android")]
+pub const HOST_FONTS: &str = r"\??\unix\system\fonts"; // privacy: allow the system font directory
+const WINEBOOT: &str = r"C:\windows\system32\wineboot.exe";
+
+/// Run `machine` until it exits or `until` passes. While every context
+/// waits, it serves the host with `serve`: finished GPU work, then the
+/// earliest deadline or a wake.
+fn run(
+    machine: &mut Machine<Cpu>,
+    wake: &WakeEvent,
+    until: Instant,
+    serve: fn(&mut Machine<Cpu>) -> Result<bool, String>,
+    frame: Option<u64>,
+    mut metrics: Option<&mut ControlMetrics>,
+) -> Stop {
+    // Whether a frame was presented since `frame`, when stopping at one.
+    let presented = |machine: &Machine<Cpu>| {
+        frame.is_some_and(|serial| machine.ext.get::<SurfaceStore>().stats.presentations != serial)
+    };
+    loop {
+        // Before draining host work, so a wake that comes during the
+        // slice interrupts the next one.
+        wake.take_interrupt();
+        let now = Instant::now();
+        if now >= until || presented(machine) {
+            return Stop::Paused;
+        }
+        if machine
+            .ext
+            .get::<Shared>()
+            .driver
+            .borrow()
+            .server
+            .kernel_ready()
+        {
+            let _ = machine.visit_context(None, adv_nt::server::run);
+        }
+        let step = Instant::now();
+        let result = machine.run_slice(Duration::from_millis(10));
+        if let Some(metrics) = metrics.as_deref_mut() {
+            metrics.run_time += step.elapsed();
+        }
+        let result = match result {
+            SliceResult::Yielded => {
+                if presented(machine) {
+                    return Stop::Paused;
+                }
+                if let Err(error) = serve(machine) {
+                    return Stop::Failed(error);
+                }
+                continue;
+            }
+            SliceResult::Complete(result) => result,
+        };
+        let deadline = match result {
+            RunResult::HostRequest => continue,
+            RunResult::Exited(code) => return Stop::Exited(code),
+            RunResult::Failed(error) => return Stop::Failed(error.message),
+            RunResult::Idle { next_deadline } => {
+                if presented(machine) {
+                    return Stop::Paused;
+                }
+                next_deadline
+            }
+        };
+        match serve(machine) {
+            Ok(progress) if progress || any_ready(machine) => continue,
+            Ok(_) => {}
+            Err(error) => return Stop::Failed(error),
+        }
+        let deadline = with_notices(machine, deadline);
+        if presented(machine) {
+            return Stop::Paused;
+        }
+        let mut wait = until.saturating_duration_since(now);
+        if let Some(deadline) = deadline {
+            let us = deadline.saturating_sub(machine.sys.clock.now_us());
+            wait = wait.min(Duration::from_micros(us));
+        }
+        if let Some(deadline) = machine.ext.get::<Shared>().driver.borrow().deadline {
+            wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+        }
+        let started = Instant::now();
+        let signaled = match wake.wait(Some(wait)) {
+            Ok(signaled) => signaled,
+            Err(error) => return Stop::Failed(error.to_string()),
+        };
+        let waited = started.elapsed();
+        machine.sys.host_idle(waited, !signaled);
+        if let Some(metrics) = metrics.as_deref_mut() {
+            metrics.idle_waits += 1;
+            metrics.wait_time += waited;
+        }
+        let _ = machine.visit_context(None, adv_nt::server::run);
+    }
+}
+
+/// When DirectSound next has position notifications to deliver.
+struct SoundDeadline(Option<u64>);
+struct VideoDeadline(Option<u64>);
+
+/// The earlier of a guest deadline and the next notification.
+fn with_notices(machine: &Machine<Cpu>, deadline: Option<u64>) -> Option<u64> {
+    let notices = machine.ext.try_get::<SoundDeadline>().and_then(|d| d.0);
+    let video = machine.ext.try_get::<VideoDeadline>().and_then(|d| d.0);
+    let deadline = match (deadline, video) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    match (deadline, notices) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Take finished host work; true when it made progress, such as a
+/// completed readback or media event, that a waiting guest may observe, or
+/// released a guest's wait, as an audio callback or notification does.
+fn serve(machine: &mut Machine<Cpu>) -> Result<bool, String> {
+    let released = machine.sys.released_waits();
+    super::video::pump_reads(machine);
+    let now = machine.sys.clock.now_us();
+    machine
+        .ext
+        .get::<adv_device::AudioControl>()
+        .sync_clock(now);
+    let notices = adv_dx::dsound::pump(machine)?;
+    let winmm = super::winmm::pump(machine)?;
+    let xaudio = adv_dx::xaudio2::pump(machine)?;
+    let dmsynth = adv_dx::dmsynth::pump(machine)?;
+    let notices = notices
+        .into_iter()
+        .chain(winmm)
+        .chain(xaudio)
+        .chain(dmsynth)
+        .min();
+    machine.ext.insert(SoundDeadline(notices));
+    let video = adv_dx::dshow::pump_video(machine)?;
+    machine.ext.insert(VideoDeadline(video));
+    let media = adv_drv::media::pump(machine)?;
+    let woke = machine.sys.released_waits() != released;
+    #[cfg(feature = "gpu")]
+    {
+        let modern = adv_dx::d3d11::pump(machine)?;
+        adv_dx::d3d9::pump(machine).map(|gpu| gpu || modern || media || woke)
+    }
+    #[cfg(not(feature = "gpu"))]
+    Ok(media || woke)
+}
+
+fn any_ready(machine: &Machine<Cpu>) -> bool {
+    machine.sys.any_ready()
+}
+
+impl Session {
+    /// Select the shell's codec mode in `prepare`, before images are mapped.
+    pub fn install_codec_kernels(machine: &mut Machine<Cpu>, mode: adv_drv::codec::Mode) {
+        adv_drv::codec::install(&mut machine.ext, mode);
+    }
+
+    /// Configure the native graphics front before guest code runs.
+    #[cfg(feature = "gpu")]
+    pub fn configure_graphics(machine: &mut Machine<Cpu>, sm3: bool, cache: Option<PathBuf>) {
+        adv_dx::d3d9::set_shader_caps(
+            &mut machine.ext,
+            adv_dx::d3d9::ShaderCaps {
+                sm3,
+                ..Default::default()
+            },
+        );
+        adv_dx::d3d9::set_shader_cache(&mut machine.ext, cache);
+    }
+
+    /// Start `config.exe` on real time; `prepare` sets up the machine before
+    /// the process starts, after the graphics fronts are installed.
+    pub fn start(
+        config: &Config<'_>,
+        wake: WakeEvent,
+        prepare: impl FnOnce(&mut Machine<Cpu>) -> Result<(), String>,
+    ) -> Result<Session, String> {
+        Self::start_with_options(config, wake, &SessionOptions::default(), prepare)
+    }
+
+    /// Apply host settings before Wine initializes its devices and file namespace.
+    pub fn start_with_options(
+        config: &Config<'_>,
+        wake: WakeEvent,
+        options: &SessionOptions,
+        prepare: impl FnOnce(&mut Machine<Cpu>) -> Result<(), String>,
+    ) -> Result<Session, String> {
+        Host::default().start(config, wake, options, prepare)
+    }
+
+    fn start_on(
+        host: &mut Host,
+        config: &Config<'_>,
+        wake: WakeEvent,
+        options: &SessionOptions,
+        prepare: impl FnOnce(&mut Machine<Cpu>) -> Result<(), String>,
+    ) -> Result<Session, String> {
+        host.check(config)?;
+        adv_device::midi::set_bank(options.sound_bank.clone());
+        let exe = config
+            .exe
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let config = Config {
+            exe: exe.as_deref(),
+            ..*config
+        };
+        let module = |name: &str| {
+            let path = config.dist.join(MODULES).join(name);
+            std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let (ntdll, apisets) = (module("ntdll.dll")?, module("apisetschema.dll")?);
+        let (prefix, drive) = host.prefix(&config)?;
+        let prepared = files::prepare(&config, options, &prefix)?;
+        let process_config = Config {
+            fonts: "",
+            ..config
+        };
+
+        let mut clock = adv_machine::Clock::real();
+        clock.wall_offset_us = i64::from(options.profile.date_offset_days) * 86_400_000_000;
+        let shared = host.connect(&config, &mut clock, &wake, prepared.mounts.clone())?;
+        let lease = host::Lease(shared.clone());
+        let socket = shared
+            .driver
+            .borrow()
+            .server
+            .socket_dir()
+            .ok_or("the server has no socket")?;
+
+        let audio = adv_device::AudioControl::new(true);
+        host.boot(
+            &config,
+            &prefix,
+            &drive,
+            &socket,
+            &mut clock,
+            &wake,
+            &shared,
+            &prepared.mounts,
+            (&ntdll, &apisets),
+            &audio,
+        )?;
+
+        let mut fonts = host.fonts.prepare(&config, &prefix, &drive, options)?;
+        let config = process_config;
+        let (connection, registered) =
+            Connection::connect(&socket, &mut shared.clone(), Time::now(&mut clock))
+                .map_err(|e| e.to_string())?;
+        let mut machine = new_machine(&config, &drive, clock, &wake, &audio, registered.pid)?;
+        machine.ext.insert(prepared.mounts);
+        let stub_gaps = Rc::new(RefCell::new(adv_nt::exception::StubGaps::default()));
+        machine.ext.insert(stub_gaps.clone());
+        let wine_logs = Rc::new(RefCell::new(adv_nt::unix::WineLogCounts::default()));
+        machine.ext.insert(wine_logs.clone());
+        let links = Rc::new(RefCell::new(adv_nt::unix::Links::default()));
+        machine.ext.insert(links.clone());
+        let milestones = std::sync::Arc::new(adv_device::Milestones::default());
+        audio.set_milestones(milestones.clone());
+        machine.ext.insert(milestones.clone());
+        machine.ext.get_mut::<SurfaceStore>().milestones = Some(milestones.clone());
+        prepare(&mut machine)?;
+        let hotpatch = hotpatch::load(&prefix, prepared.host_image.as_deref());
+        machine.ext.insert(hotpatch.clone());
+        // A program's output replaces the game's; its input reads what it is
+        // given, or nothing.
+        let output = options.program.as_ref().and_then(|program| program.output);
+        let input = options.program.as_ref().and_then(|program| program.input);
+        let nothing = output
+            .filter(|_| input.is_none())
+            .map(|_| std::fs::File::open("/dev/null"))
+            .transpose()
+            .map_err(|e| format!("/dev/null: {e}"))?;
+        let startup = Startup {
+            image: &prepared.image,
+            command_line: &prepared.command_line,
+            directory: &prepared.start,
+            environment: ENVIRONMENT,
+            locale: config.locale,
+            profile: &options.profile,
+            debug: config.debug,
+            stdin: input.or(nothing.as_ref().map(std::os::fd::AsRawFd::as_raw_fd)),
+            stdout: output.or(config.stdout),
+            stderr: output,
+            graphics_driver: super::GRAPHICS_DRIVER,
+            fonts: config.fonts,
+        };
+        adv_drv::codec::vorbisfile::prepare(
+            &mut machine.ext,
+            &prefix.join("dosdevices"),
+            startup.image,
+        );
+        let started = process::start_connected(
+            &mut machine,
+            &ntdll,
+            &apisets,
+            &startup,
+            &prefix,
+            Box::new(shared.clone()),
+            (connection, registered),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut system = locale::SystemState::new(config.locale, &options.profile);
+        let configured = fonts
+            .install(&mut machine)
+            .and_then(|_| fonts.apply(&mut machine))
+            .and_then(|_| system.apply(&mut machine))
+            .and_then(|_| system.apply_process(&mut machine, startup.image))
+            .and_then(|_| super::xaudio2::activate(&mut machine, started.main));
+        if let Err(error) = configured {
+            let _ = system.restore(&shared, &mut machine.sys.clock);
+            fonts.restore(&mut machine)?;
+            return Err(error);
+        }
+        adv_nt::identity::note_ntdll(&mut machine, &config.dist.join(NTDLL), &ntdll);
+        shared.id.set(started.thread.unix_pid);
+        machine.ext.insert(process::Children::default());
+        machine.ext.insert(shared.clone());
+        // Attach the write journal AFTER startup, font setup and COM activation
+        // so Hitode's own prefix preparations never enter the session log (WINE-SES-16).
+        let (write_journal, save_context) = if config.exe.is_some() && !prepared.script {
+            let journal: adv_nt::journal::SharedJournal = Rc::default();
+            machine.ext.insert(journal.clone());
+            let context = saves::SaveTrackingContext::new(
+                prepared.game_dir,
+                drive.clone(),
+                options.install_dir.clone(),
+                prepared.replaced_files,
+            );
+            (Some(journal), Some(context))
+        } else {
+            (None, None)
+        };
+        Ok(Session {
+            main_process: machine.sys.pid,
+            machine,
+            failed_process: None,
+            processes_spawned: 1,
+            stub_gaps,
+            wine_logs,
+            links,
+            write_journal,
+            save_context,
+            last_snapshot_revision: Cell::new(0),
+            milestones,
+            _lease: lease,
+            wake,
+            audio,
+            metrics: ControlMetrics::default(),
+            fonts,
+            system,
+            foreground: shared.id.get(),
+            schedule_cursor: shared.id.get(),
+            next_process: None,
+            delivered: 0,
+            retired_debug: [0; 8],
+            retired_boundaries: Default::default(),
+            retired_fonts: Default::default(),
+            shared,
+            finished: None,
+            idle: BTreeMap::new(),
+            settings: Settings {
+                exe: prepared.host_image,
+                dist: config.dist.to_owned(),
+                prefix: prefix.clone(),
+                drive: drive.clone(),
+                locale: config.locale,
+                profile: options.profile.clone(),
+                fonts: config.fonts.to_owned(),
+                debug: config.debug.to_owned(),
+                width: config.width,
+                height: config.height,
+                jit: config.jit,
+                ntdll,
+                apisets,
+                hotpatch,
+            },
+        })
+    }
+
+    /// Run the family on its single execution owner.
+    pub fn run(&mut self, until: Instant) -> Stop {
+        self.run_family(until, false)
+    }
+    pub fn run_ui(&mut self, until: Instant) -> Stop {
+        self.run_family(until, true)
+    }
+
+    /// Stop the host audio callback before suspending the family's clocks and PCM.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        let set = |machine: &mut Machine<Cpu>| {
+            if suspended {
+                machine.sys.clock.pause();
+            } else {
+                machine.sys.clock.resume();
+            }
+        };
+        set(&mut self.machine);
+        for machine in self.shared.driver.borrow_mut().parked.values_mut() {
+            set(machine);
+        }
+        self.audio.suspend(suspended);
+    }
+
+    fn run_family(&mut self, until: Instant, stop_frame: bool) -> Stop {
+        if let Some(pid) = self.next_process.take()
+            && self.shared.id.get() != pid
+            && self.shared.driver.borrow().parked.contains_key(&pid)
+            && let Err(error) = self.select(pid)
+        {
+            return Stop::Failed(error);
+        }
+        let result = self.run_family_inner(until, stop_frame);
+        if matches!(result, Stop::Failed(_)) {
+            self.failed_process = Some(self.machine.sys.pid);
+        }
+        let current = self.shared.id.get();
+        if current != self.foreground
+            && self
+                .shared
+                .driver
+                .borrow()
+                .parked
+                .contains_key(&self.foreground)
+        {
+            self.next_process = Some(current);
+            if let Err(error) = self.select(self.foreground) {
+                return Stop::Failed(error);
+            }
+        }
+        result
+    }
+
+    fn run_family_inner(&mut self, until: Instant, stop_frame: bool) -> Stop {
+        if let Some(code) = self.finished {
+            return Stop::Exited(code);
+        }
+        let frame = self.presented_frames();
+        let mut check_children = true;
+        let mut check_delivery = true;
+        loop {
+            // A new delivery after clearing the interrupt either shows up
+            // here or interrupts the machine or the retained wait below.
+            self.wake.take_interrupt();
+            if self.wake.frontend_pending() || Instant::now() >= until {
+                return Stop::Paused;
+            }
+            // A frame pause can leave a child request pending across a process switch.
+            if std::mem::take(&mut check_children)
+                && let Err(error) = self.spawn_children()
+            {
+                return Stop::Failed(error);
+            }
+            // Kernel readiness wakes the session even while guest threads stay
+            // ready; step the server now so ready descriptors are neither
+            // delayed nor left undrained across slices (SRV-EVENT-2).
+            if self.shared.driver.borrow().server.kernel_ready() {
+                let _ = self.machine.visit_context(None, adv_nt::server::run);
+                check_delivery = true;
+            }
+            if std::mem::replace(&mut check_delivery, true)
+                && let Err(error) = self.deliver()
+            {
+                return Stop::Failed(error);
+            }
+            let before = self.presented_frames();
+            // Images mapped in the last slice take their text probes now.
+            probes::refresh(&mut self.machine);
+            let started = Instant::now();
+            let result =
+                if let Some(code) = self.machine.sys.process_identity.completion.exit_code() {
+                    SliceResult::Complete(RunResult::Exited(code))
+                } else {
+                    self.machine.run_slice(Duration::from_millis(10))
+                };
+            self.metrics.run_time += started.elapsed();
+            // Finished host work can wake a waiting guest; it must run now,
+            // not after the next unrelated wake or deadline. A context that is
+            // merely ready, such as a proven-idle poll, does not count.
+            let served = match serve(&mut self.machine) {
+                Ok(served) => served,
+                Err(error) => return Stop::Failed(error),
+            };
+            let id = self.shared.id.get();
+            self.schedule_cursor = id;
+            // A single-process game is already foreground: skip the window view.
+            if self.presented_frames() != before
+                && self.foreground != id
+                && project::view(&self.machine.ext).top != 0
+                && let Err(error) = self.set_foreground(id)
+            {
+                return Stop::Failed(error);
+            }
+            match result {
+                SliceResult::Complete(RunResult::Exited(code)) => {
+                    self.machine.ext.get::<process::Children>().exited();
+                    // A process that crashed for its hot-patch slack hands
+                    // the session to its copy (WINE-SRC-6).
+                    let respawned = adv_nt::hotpatch::respawned(&self.machine.ext);
+                    if respawned
+                        && let Some(exe) = &self.settings.exe
+                        && let Err(error) =
+                            hotpatch::save(&self.settings.prefix, exe, &self.settings.hotpatch)
+                    {
+                        log::warn!("hot-patch slack: {error}");
+                    }
+                    self.audio.remove_owner(self.machine.sys.pid);
+                    let shown = self.foreground == id && project::view(&self.machine.ext).top != 0;
+                    let visible = self
+                        .shared
+                        .driver
+                        .borrow()
+                        .parked
+                        .values()
+                        .any(|m| project::view(&m.ext).windows.iter().any(|w| w.visible));
+                    if shown && !visible && !respawned {
+                        for machine in self.shared.driver.borrow().parked.values() {
+                            let counts = debug::counters(machine);
+                            for (total, count) in self.retired_debug.iter_mut().zip(counts) {
+                                *total += count;
+                            }
+                            self.retired_boundaries
+                                .merge(&adv_nt::counters::Boundaries::of(&machine.ext));
+                            debug::merge_api_diagnostics(machine, &mut self.stub_gaps.borrow_mut());
+                            debug::merge_unresolved_fonts(machine, &mut self.retired_fonts);
+                        }
+                        self.shared.driver.borrow_mut().parked.clear();
+                        self.finished = Some(code);
+                        project::stopped(&mut self.machine.ext);
+                        return Stop::Exited(code);
+                    }
+                    let next = self.shared.driver.borrow().parked.keys().next().copied();
+                    if let Some(next) = next {
+                        if let Err(error) = self.select(next) {
+                            return Stop::Failed(error);
+                        }
+                        if self.foreground == id
+                            && let Err(error) = self.set_foreground(next)
+                        {
+                            return Stop::Failed(error);
+                        }
+                        let retired = self.shared.driver.borrow_mut().parked.remove(&id).unwrap();
+                        for (total, count) in
+                            self.retired_debug.iter_mut().zip(debug::counters(&retired))
+                        {
+                            *total += count;
+                        }
+                        self.retired_boundaries
+                            .merge(&adv_nt::counters::Boundaries::of(&retired.ext));
+                        debug::merge_api_diagnostics(&retired, &mut self.stub_gaps.borrow_mut());
+                        debug::merge_unresolved_fonts(&retired, &mut self.retired_fonts);
+                        drop(retired);
+                        self.idle.remove(&id);
+                        // Closing the exited process's channels signals waiters in the server.
+                        let _ = self.machine.visit_context(None, adv_nt::server::run);
+                        if self
+                            .machine
+                            .visit_context(None, adv_nt::server::deliver)
+                            .unwrap_or(false)
+                        {
+                            self.idle.remove(&next);
+                        }
+                        check_children = true;
+                    } else {
+                        self.finished = Some(code);
+                        project::stopped(&mut self.machine.ext);
+                        return Stop::Exited(code);
+                    }
+                }
+                SliceResult::Complete(RunResult::Failed(error)) => {
+                    return Stop::Failed(error.message);
+                }
+                SliceResult::Complete(RunResult::Idle { .. }) if served => {
+                    self.idle.remove(&id);
+                }
+                SliceResult::Complete(RunResult::Idle { next_deadline }) => {
+                    let deadline = with_notices(&self.machine, next_deadline);
+                    self.idle.insert(id, deadline);
+                }
+                _ => {
+                    self.idle.remove(&id);
+                }
+            }
+            if stop_frame && self.presented_frames() != frame {
+                return Stop::Paused;
+            }
+            // Process creation returns the execution lease to start its child.
+            if (std::mem::take(&mut check_children)
+                || matches!(result, SliceResult::Complete(RunResult::HostRequest)))
+                && let Err(error) = self.spawn_children()
+            {
+                return Stop::Failed(error);
+            }
+            // Server pipes wake waiting clients; parked clients do no guest work.
+            let ids: Vec<_> = {
+                let driver = self.shared.driver.borrow();
+                if driver.parked.is_empty() {
+                    Vec::new()
+                } else {
+                    driver.parked.keys().copied().collect()
+                }
+            };
+            for pid in &ids {
+                let mut machine = self.shared.driver.borrow_mut().parked.remove(pid).unwrap();
+                if machine
+                    .visit_context(None, adv_nt::server::deliver)
+                    .unwrap_or(false)
+                {
+                    self.idle.remove(pid);
+                }
+                self.shared.driver.borrow_mut().parked.insert(*pid, machine);
+            }
+            let now = self.machine.sys.clock.now_us();
+            let ready = next_ready_pid(&ids, self.schedule_cursor, &self.idle, now);
+            if let Some(pid) = ready {
+                if let Err(error) = self.select(pid) {
+                    return Stop::Failed(error);
+                }
+                check_children = true;
+                continue;
+            }
+            if !self.idle.contains_key(&self.shared.id.get()) {
+                continue;
+            }
+            // Let server timers fire even when every client is waiting.
+            let guest_deadline = self.idle.values().flatten().min();
+            let host_deadline = self
+                .shared
+                .driver
+                .borrow()
+                .deadline
+                .map_or(until, |deadline| deadline.min(until));
+            let mut wait = host_deadline.saturating_duration_since(Instant::now());
+            if let Some(deadline) = guest_deadline {
+                wait = wait.min(Duration::from_micros(deadline.saturating_sub(now)));
+            }
+            self.machine
+                .sys
+                .clock
+                .begin_wait(Some(now + wait.as_micros() as u64));
+            let started = Instant::now();
+            let signaled = match self.wake.wait(Some(wait)) {
+                Ok(signaled) => signaled,
+                Err(error) => return Stop::Failed(error.to_string()),
+            };
+            let waited = started.elapsed();
+            self.machine.sys.schedule_trace.event(
+                "host_wait",
+                0,
+                wait.as_nanos() as u64,
+                waited.as_nanos() as u64,
+                u64::from(signaled),
+            );
+            self.metrics.idle_waits += 1;
+            self.metrics.wait_time += waited;
+            let sys = &mut self.machine.sys;
+            sys.host_idle(waited, !signaled);
+            if sys.stats.wait_diagnostics.is_some() {
+                let ready = sys.any_ready();
+                if let Some(diagnostics) = &mut sys.stats.wait_diagnostics {
+                    diagnostics.host_wait(Some(wait), waited, !signaled, ready);
+                }
+            }
+            if let Some(budget) = &mut sys.stats.frame_budget {
+                budget.wait(Some(wait), waited, !signaled);
+            }
+            let _ = self.machine.visit_context(None, adv_nt::server::run);
+            // Only the execution owner steps the server. A settled delivery
+            // pass can carry through to the next slice.
+            check_delivery = match self.deliver() {
+                Ok(check) => check,
+                Err(error) => return Stop::Failed(error),
+            };
+            self.idle.clear();
+        }
+    }
+
+    /// Deliver this server generation. True keeps the next delivery check.
+    fn deliver(&mut self) -> Result<bool, String> {
+        let signals = {
+            let mut driver = self.shared.driver.borrow_mut();
+            if driver.generation == self.delivered {
+                return Ok(false);
+            }
+            self.delivered = driver.generation;
+            std::mem::take(&mut driver.signals)
+        };
+        for (pid, tid, sig) in signals {
+            if pid == self.shared.id.get() {
+                process::signals::deliver(&mut self.machine, tid, sig)?;
+                self.idle.remove(&pid);
+            } else {
+                let target = self.shared.driver.borrow_mut().parked.remove(&pid);
+                if let Some(mut machine) = target {
+                    process::signals::deliver(&mut machine, tid, sig)?;
+                    self.shared.driver.borrow_mut().parked.insert(pid, machine);
+                    self.idle.remove(&pid);
+                }
+            }
+        }
+        if process::signals::wake(&mut self.machine)? {
+            self.idle.remove(&self.shared.id.get());
+        }
+        let ids = {
+            let driver = self.shared.driver.borrow();
+            if driver.parked.is_empty() {
+                return Ok(driver.generation != self.delivered);
+            }
+            driver.parked.keys().copied().collect::<Vec<_>>()
+        };
+        for pid in ids {
+            let mut machine = self.shared.driver.borrow_mut().parked.remove(&pid).unwrap();
+            if process::signals::wake(&mut machine)? {
+                self.idle.remove(&pid);
+            }
+            self.shared.driver.borrow_mut().parked.insert(pid, machine);
+        }
+        Ok(true)
+    }
+
+    fn set_foreground(&mut self, id: i32) -> Result<(), String> {
+        if self.foreground == id {
+            return Ok(());
+        }
+        let current = self.shared.id.get();
+        self.select(self.foreground)?;
+        let mut target = self
+            .shared
+            .driver
+            .borrow_mut()
+            .parked
+            .remove(&id)
+            .ok_or("foreground process disappeared")?;
+        let memory = crate::graphics::guest_memory(&mut self.machine.cpu);
+        self.machine
+            .ext
+            .get_mut::<SurfaceStore>()
+            .transfer_frame_mailbox_to(target.ext.get_mut::<SurfaceStore>(), &memory)?;
+        self.shared.driver.borrow_mut().parked.insert(id, target);
+        self.foreground = id;
+        self.select(current)
+    }
+
+    fn select(&mut self, id: i32) -> Result<(), String> {
+        let mut next = self
+            .shared
+            .driver
+            .borrow_mut()
+            .parked
+            .remove(&id)
+            .ok_or("unknown process")?;
+        next.sys.clock = self.machine.sys.clock.clone();
+        std::mem::swap(&mut self.machine, &mut next);
+        self.shared
+            .driver
+            .borrow_mut()
+            .parked
+            .insert(self.shared.id.get(), next);
+        self.shared.id = self.machine.ext.get::<Shared>().id.clone();
+        Ok(())
+    }
+
+    fn spawn_children(&mut self) -> Result<(), String> {
+        let pending = &mut self.machine.ext.get_mut::<process::Children>().pending;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        for child in std::mem::take(pending) {
+            self.processes_spawned = self.processes_spawned.saturating_add(1);
+            // spec: PROC-CLOCK-2
+            // This family stays in real time even after its children exit.
+            self.machine.set_time_skip_source(None);
+            for machine in self.shared.driver.borrow_mut().parked.values_mut() {
+                machine.set_time_skip_source(None);
+            }
+            let shared = self.shared.process();
+            let c = &self.settings;
+            let config = Config {
+                dist: &c.dist,
+                prefix: &c.prefix,
+                drive: None,
+                locale: c.locale,
+                fonts: &c.fonts,
+                exe: Some(Path::new(&child.image)),
+                width: c.width,
+                height: c.height,
+                jit: c.jit,
+                debug: &c.debug,
+                stdout: None,
+            };
+            let (connection, registered) = Connection::from_socket(
+                child.socket,
+                &mut shared.clone(),
+                Time::now(&mut self.machine.sys.clock),
+            )
+            .map_err(|e| e.to_string())?;
+            shared.id.set(registered.unix_pid);
+            let mut machine = new_machine(
+                &config,
+                &c.drive,
+                self.machine.sys.clock.clone(),
+                &self.wake,
+                &self.audio,
+                registered.pid,
+            )?;
+            self.fonts.configure(&mut machine)?;
+            adv_drv::codec::install(&mut machine.ext, adv_drv::codec::mode(&self.machine.ext));
+            machine.inherit_policy(&self.machine);
+            if let Some(vsync) = self
+                .machine
+                .ext
+                .try_get::<std::sync::Arc<adv_sync::vsync::Vsync>>()
+            {
+                machine.ext.insert(vsync.clone());
+            }
+            machine
+                .ext
+                .insert(self.shared.driver.borrow().mounts.clone());
+            machine
+                .cpu
+                .set_background_sender(self.machine.cpu.background_sender()?)
+                .map_err(|e| e.to_string())?;
+            #[cfg(feature = "gpu")]
+            {
+                adv_dx::d3d9::fork_host_state(&self.machine.ext, &mut machine.ext)?;
+                adv_dx::d3d11::fork_gpu(&self.machine.ext, &mut machine, self.wake.clone())?;
+            }
+            // Captures read the foreground machine's frames through the host GPU.
+            #[cfg(feature = "gpu")]
+            if let Some(waker) = self.machine.ext.try_get::<adv_device::frame::Waker>() {
+                machine.ext.insert(waker.clone());
+            }
+            // Until foreground handoff, a child queues frames for the session's
+            // consumer; Snapshot cannot present native GPU frames directly.
+            machine
+                .ext
+                .get_mut::<SurfaceStore>()
+                .set_deferred_presentation(true)?;
+            machine.ext.insert(self.milestones.clone());
+            machine.ext.get_mut::<SurfaceStore>().milestones = Some(self.milestones.clone());
+            machine.ext.insert(c.hotpatch.clone());
+            let startup = Startup {
+                image: &child.image,
+                command_line: "",
+                directory: "",
+                environment: &[],
+                locale: c.locale,
+                profile: &c.profile,
+                debug: &c.debug,
+                stdin: None,
+                stdout: None,
+                stderr: None,
+                graphics_driver: super::GRAPHICS_DRIVER,
+                fonts: &c.fonts,
+            };
+            adv_drv::codec::vorbisfile::prepare(
+                &mut machine.ext,
+                &c.prefix.join("dosdevices"),
+                startup.image,
+            );
+            process::start_connected(
+                &mut machine,
+                &c.ntdll,
+                &c.apisets,
+                &startup,
+                &c.prefix,
+                Box::new(shared.clone()),
+                (connection, registered),
+            )
+            .map_err(|e| e.to_string())?;
+            self.system.apply_process(&mut machine, startup.image)?;
+            adv_nt::identity::note_ntdll(&mut machine, &c.dist.join(NTDLL), &c.ntdll);
+            machine
+                .ext
+                .insert(self.machine.ext.get::<process::Children>().fork());
+            machine.ext.insert(shared.clone());
+            machine.ext.insert(self.stub_gaps.clone());
+            machine.ext.insert(self.wine_logs.clone());
+            machine.ext.insert(self.links.clone());
+            if let Some(journal) = &self.write_journal {
+                machine.ext.insert(journal.clone());
+            }
+            self.shared
+                .driver
+                .borrow_mut()
+                .parked
+                .insert(shared.id.get(), machine);
+        }
+        Ok(())
+    }
+
+    pub fn control_metrics(&self) -> &ControlMetrics {
+        &self.metrics
+    }
+
+    /// Takes the raw write journal and anchor context before session teardown
+    /// so `Session::drop`'s font restoration cannot pollute it, and settlement
+    /// can run against the flushed server afterwards (WINE-SES-16).
+    pub fn take_save_journal(&mut self) -> Option<saves::PendingSaves> {
+        let journal = self.write_journal.take()?;
+        let context = self.save_context.take()?;
+        let taken = std::mem::take(&mut *journal.borrow_mut());
+        Some(saves::PendingSaves {
+            journal: taken,
+            context,
+        })
+    }
+
+    /// Clones the raw write journal and anchor context in memory without any
+    /// filesystem I/O so pause/background checkpoints can settle off the
+    /// execution thread.
+    pub fn clone_save_journal(&self) -> Option<saves::PendingSaves> {
+        let journal = self.write_journal.as_ref()?;
+        let context = self.save_context.as_ref()?;
+        let borrowed = journal.borrow();
+        let has_rw_mmap = borrowed.mapped_candidates.iter().any(|c| c.mapped_rw);
+        if borrowed.revision == 0
+            || (!has_rw_mmap && borrowed.revision == self.last_snapshot_revision.get())
+        {
+            return None;
+        }
+        self.last_snapshot_revision.set(borrowed.revision);
+        Some(saves::PendingSaves {
+            journal: borrowed.clone(),
+            context: context.clone(),
+        })
+    }
+
+    /// Produces a non-destructive snapshot of save locations observed so far
+    /// while the session is still running.
+    pub fn save_snapshot(&self) -> Option<saves::SaveObservation> {
+        let pending = self.clone_save_journal()?;
+        let observation = pending.settle_offline();
+        (!observation.is_empty()).then_some(observation)
+    }
+
+    /// Read the presented process's guest address space.
+    pub fn inspect_memory(&self, address: u32, len: u32) -> Result<Vec<u8>, String> {
+        let mut bytes = vec![0; len as usize];
+        self.machine
+            .cpu
+            .read(address, &mut bytes)
+            .map_err(|error| error.to_string())?;
+        Ok(bytes)
+    }
+
+    /// Reset the wait and frame statistics supported by this stack.
+    pub fn reset_metrics(&mut self) {
+        self.metrics = ControlMetrics::default();
+        if let Some(diagnostics) = &mut self.machine.sys.stats.wait_diagnostics {
+            diagnostics.reset();
+        }
+        let total = self.machine.sys.stats.total;
+        if let Some(budget) = &mut self.machine.sys.stats.frame_budget {
+            use crate::Engine;
+            budget.reset(total, self.machine.cpu.frame_counters());
+        }
+    }
+
+    /// Post input in coordinates of the last presented frame on the guest's
+    /// screen, as [`Self::input_at`] does.
+    pub fn input(&mut self, message: u32, wparam: u32, lparam: u32) -> Result<(), String> {
+        self.input_at(crate::Pointer::Screen, message, wparam, lparam)
+    }
+
+    /// Post host input, its mouse points relative to `pointer`, and wake the
+    /// guest through Wine's queue fd, including when every thread waits. A
+    /// press, or the host window's restore, brings back a window the guest
+    /// minimized, as its taskbar button would.
+    pub fn input_at(
+        &mut self,
+        pointer: crate::Pointer,
+        message: u32,
+        wparam: u32,
+        lparam: u32,
+    ) -> Result<(), String> {
+        self.input_at_queued(pointer, message, wparam, lparam)
+            .map(|_| ())
+    }
+
+    /// Like [`Self::input_at`], returning `true` when an input event was
+    /// actually queued into `adv_drv` for `ProcessEvents`.
+    pub fn input_at_queued(
+        &mut self,
+        pointer: crate::Pointer,
+        message: u32,
+        wparam: u32,
+        lparam: u32,
+    ) -> Result<bool, String> {
+        self.machine.sys.schedule_trace.event(
+            "input",
+            0,
+            message.into(),
+            wparam.into(),
+            lparam.into(),
+        );
+        if (message, wparam) == (0x104, 0x0d)
+            && lparam & 0x6000_0000 == 0x2000_0000
+            && let Some(window) = adv_drv::user::input::presented_window(&self.machine.ext)
+            && adv_dx::dxgi::has_swap_chain(&self.machine.ext, window)
+            && self
+                .machine
+                .visit_context(None, |env| adv_dx::dxgi::alt_enter(env, window))?
+        {
+            self.poke()?;
+            return Ok(false);
+        }
+        let restoring = matches!((message, wparam), (5, 0) | (0x201 | 0x204, _));
+        let queued = if !(restoring && project::restore(&mut self.machine.ext)) {
+            adv_drv::user::input::post_queued(
+                &mut self.machine.ext,
+                pointer,
+                message,
+                wparam,
+                lparam,
+            )?
+        } else {
+            false
+        };
+        self.poke()?;
+        Ok(queued)
+    }
+
+    /// Whether a queued `WM_MOUSEMOVE` has not yet been drained by `ProcessEvents`.
+    pub fn mouse_move_pending(&self) -> bool {
+        adv_drv::user::input::mouse_move_pending(&self.machine.ext)
+    }
+
+    /// Whether a queued mouse-button input has not yet been drained by `ProcessEvents`.
+    pub fn mouse_button_pending(&self) -> bool {
+        adv_drv::user::input::mouse_button_pending(&self.machine.ext)
+    }
+
+    /// Wake the guest for what the driver queued.
+    fn poke(&mut self) -> Result<(), String> {
+        self.machine.visit_context(None, adv_nt::server::run)?;
+        self.wake.signal();
+        Ok(())
+    }
+
+    fn queued(&mut self, queued: bool) -> bool {
+        queued && self.poke().is_ok()
+    }
+
+    /// Committed IME text for the presented window; returns the characters
+    /// queued.
+    pub fn text(&mut self, text: &str) -> usize {
+        let typed = adv_drv::user::input::text(&mut self.machine.ext, text);
+        if self.poke().is_ok() { typed } else { 0 }
+    }
+
+    /// Release what the host holds down, as when its window loses focus.
+    pub fn release_input(&mut self) -> usize {
+        let released = adv_drv::user::input::release(&mut self.machine.ext);
+        if self.poke().is_ok() { released } else { 0 }
+    }
+
+    /// Deliver releases consumed by the host popup before answering it.
+    pub fn release_mouse_buttons(&mut self, popup: u32, pressed: u32) -> Result<(), String> {
+        if adv_drv::user::input::release_mouse_buttons(&mut self.machine.ext, popup, pressed)? {
+            self.poke()?;
+        }
+        Ok(())
+    }
+
+    /// Ask the presented window to close.
+    pub fn close(&mut self) -> bool {
+        let queued = project::close(&mut self.machine.ext);
+        self.queued(queued)
+    }
+
+    /// The host application gained or lost activation.
+    pub fn activate(&mut self, active: bool) -> bool {
+        #[cfg(feature = "gpu")]
+        if let Some(draw) = self
+            .machine
+            .ext
+            .try_get_mut::<adv_dx::ddraw::front::State>()
+        {
+            draw.set_application_active(active);
+        }
+        let queued = project::activate(&mut self.machine.ext, active);
+        self.queued(queued)
+    }
+
+    /// Puts the disc in `image` in drive `letter`, as a player swaps discs
+    /// (WINE-SES-13). Paths opened from then on read the new disc; files
+    /// already open keep the one they were opened on.
+    pub fn change_disc(&mut self, letter: char, image: &Path) -> Result<(), String> {
+        let letter = letter.to_ascii_uppercase();
+        let volume = files::disc(letter, image, files::codepage(self.settings.locale))?;
+        let root = self
+            .shared
+            .driver
+            .borrow()
+            .mounts
+            .change(letter, volume)
+            .map_err(|e| e.to_string())?;
+        let device = self
+            .settings
+            .prefix
+            .join("dosdevices")
+            .join(format!("{}:", letter.to_ascii_lowercase()));
+        link(&root, &device)
+    }
+
+    /// Read the guest's windows again for the native views below.
+    pub fn refresh_ui(&mut self) {
+        let queued = project::refresh(&mut self.machine.ext);
+        self.queued(queued);
+    }
+
+    pub fn dialogs(&self) -> crate::DialogSet {
+        project::dialogs(&self.machine.ext)
+    }
+
+    pub fn dialog_event(&mut self, event: crate::DialogEvent) -> bool {
+        let queued = project::dialog_event(&mut self.machine.ext, event);
+        self.queued(queued)
+    }
+
+    pub fn menu_bar(&self) -> crate::MenuBar {
+        project::menu_bar(&self.machine.ext)
+    }
+
+    pub fn menu_event(&mut self, event: crate::MenuEvent) -> bool {
+        let queued = project::menu_event(&mut self.machine.ext, event);
+        self.queued(queued)
+    }
+
+    pub fn input_view(&self) -> crate::InputView {
+        project::view(&self.machine.ext)
+    }
+
+    pub fn window_at(&self, x: i32, y: i32) -> Option<crate::WindowView> {
+        project::window_at(&self.machine.ext, x, y)
+    }
+
+    /// Whether the guest minimized the presented window.
+    pub fn minimized(&self) -> bool {
+        project::minimized(&self.machine.ext)
+    }
+
+    /// The first module in the program's static import closure that neither
+    /// its directory nor system32 holds: why its process would end with
+    /// `STATUS_DLL_NOT_FOUND`.
+    pub fn missing_import(&self) -> Option<String> {
+        missing_import(
+            self.settings.exe.as_deref()?,
+            &self.settings.drive.join("windows/system32"),
+        )
+    }
+
+    /// Whether the session failed because a `.NET` / CLR program required
+    /// Wine Mono, which Hitode does not bundle.
+    pub fn missing_dotnet_runtime(&self, exit_code: Option<u32>) -> bool {
+        if has_missing_dotnet_log(&self.wine_logs.borrow()) {
+            return true;
+        }
+        exit_code == Some(u32::MAX)
+            && self
+                .settings
+                .exe
+                .as_deref()
+                .is_some_and(imports_dotnet_entry)
+    }
+
+    /// Web and mail addresses the guest asked to open since the last call.
+    pub fn take_links(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.links.borrow_mut().0)
+    }
+
+    /// Starts or stops keeping text records (WINE-UNIX-8). Stopping discards
+    /// the records not yet taken and removes the text probes.
+    pub fn set_text_records(&mut self, enabled: bool) {
+        if !enabled {
+            probes::set(&mut self.machine, Vec::new());
+        }
+        let machine = &mut self.machine;
+        super::text_records::set(&mut machine.sys, &mut machine.ext, enabled);
+        if !enabled {
+            machine
+                .ext
+                .get_mut::<super::fonts::Fonts>()
+                .recorded
+                .clear();
+        }
+    }
+
+    /// The characters glyph index `glyph` stands for in a text record's
+    /// font, from the font's cmap; empty for an unknown font or glyph.
+    pub fn glyph_characters(&mut self, font: u32, glyph: u32) -> Vec<u32> {
+        super::fonts::glyph_characters(&mut self.machine.ext, font, glyph)
+    }
+
+    /// Installs `probes` in place of the text probes (EXEC-PROBE-1), each
+    /// in the mapped image its file name names. Their hits join the text
+    /// records, which must be on. When the mapped images change, they are
+    /// bound again before the next slice runs.
+    pub fn set_text_probes(&mut self, probes: Vec<TextProbe>) -> Vec<adv_machine::probes::Binding> {
+        probes::set(&mut self.machine, probes)
+    }
+
+    /// Text records kept since the last call; empty while records are off.
+    pub fn take_text_records(&mut self) -> super::text_records::TextBatch {
+        super::text_records::take(&mut self.machine.ext)
+    }
+
+    /// The window surfaces text records can land in, by their pixels' address.
+    pub fn window_planes(&self) -> Vec<WindowPlane> {
+        adv_drv::user::window_planes(&self.machine.ext)
+    }
+
+    /// Frames presented so far.
+    pub fn presented_frames(&self) -> u64 {
+        self.machine.ext.get::<SurfaceStore>().stats.presentations
+    }
+
+    pub fn audio_stream(&self) -> adv_device::AudioStream {
+        self.audio.stream()
+    }
+
+    /// The latest frame [`Session::capture`] took.
+    pub fn frame(&self) -> &crate::Snapshot {
+        &self.machine.ext.get::<SurfaceStore>().presenter
+    }
+
+    /// Take the latest presented frame into [`Session::frame`], reading a
+    /// native one back from the GPU.
+    pub fn capture(&mut self) -> Result<(), String> {
+        #[cfg(feature = "gpu")]
+        {
+            if self.presented_frames() == 0 {
+                return Ok(());
+            }
+            let receiver = self.machine.ext.get::<adv_device::frame::Waker>().capture();
+            let frame = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|e| format!("capture: {e}"))??;
+            let surfaces = self.machine.ext.get_mut::<SurfaceStore>();
+            adv_device::surface::Presenter::present(
+                &mut surfaces.presenter,
+                adv_device::surface::FrameView {
+                    width: frame.width,
+                    height: frame.height,
+                    pitch: frame.width * 4,
+                    bgra: &frame.bgra,
+                    serial: frame.serial,
+                },
+            )?;
+            Ok(())
+        }
+        #[cfg(not(feature = "gpu"))]
+        self.capture_surface()
+    }
+    #[cfg(not(feature = "gpu"))]
+    fn capture_surface(&mut self) -> Result<(), String> {
+        let memory = crate::graphics::guest_memory(&mut self.machine.cpu);
+        self.machine
+            .ext
+            .get_mut::<SurfaceStore>()
+            .capture_latest(&memory)
+            .map(|_| ())
+    }
+
+    /// Attach the shared GPU to the Direct3D fronts. Call from the
+    /// `prepare` of [`Session::start`].
+    #[cfg(feature = "gpu")]
+    pub fn attach_gpu(
+        machine: &mut Machine<Cpu>,
+        gpu: adv_device::gpu::Gpu,
+        wake: WakeEvent,
+    ) -> Result<(), String> {
+        machine
+            .ext
+            .get_mut::<SurfaceStore>()
+            .set_deferred_presentation(true)?;
+        let modern = gpu.fork_front().map_err(|error| error.to_string())?;
+        adv_dx::d3d9::set_gpu(&mut machine.ext, gpu)?;
+        let background = machine.cpu.background_sender()?;
+        adv_dx::d3d9::set_background(&mut machine.ext, background, wake.clone());
+        adv_dx::d3d11::configure_gpu(
+            machine,
+            modern,
+            adv_dx::d3d11::caps::Coverage::production(),
+            wake,
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/wine/server_quiet.rs"]
+mod server_quiet;
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn a_dangling_link_is_replaced() {
+        let root = std::env::temp_dir().join(format!("adv-dangling-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.dll");
+        std::fs::write(&source, b"pe").unwrap();
+        let target = root.join("target.dll");
+        std::os::unix::fs::symlink(root.join("moved/source.dll"), &target).unwrap();
+        assert!(!target.exists());
+        super::link(&source, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"pe");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_relinked_drive_drops_the_last_listing() {
+        use adv_nt::path::{Lookup, lookup};
+        let root = std::env::temp_dir().join(format!("adv-relinked-drive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (last, next, devices) = (
+            root.join("last"),
+            root.join("next"),
+            root.join("dosdevices"),
+        );
+        for dir in [&last, &next, &devices] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(next.join("data1.arc"), b"").unwrap();
+        super::link(&last, &devices.join("d:")).unwrap();
+        let name = |name: &str| {
+            let name = format!(r"\??\D:\{name}"); // privacy: allow authored guest drive path
+            name.encode_utf16().collect::<Vec<u16>>()
+        };
+        // Enough absent names for the last game's root to be listed.
+        for index in 0..40 {
+            let probe = lookup(&devices, &name(&format!("probe{index}.dat")));
+            assert!(matches!(probe, Ok(Lookup::Missing(_))));
+        }
+        super::link(&next, &devices.join("d:")).unwrap();
+        assert!(matches!(
+            lookup(&devices, &name("data1.arc")),
+            Ok(Lookup::Found(_))
+        ));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec: WINE-SES-1, WINE-SYS-15
+    #[test]
+    fn prefix_serves_dxgi_with_gpu_and_removes_stale_links_without_gpu() {
+        let root = std::env::temp_dir().join(format!("adv-prefix-omit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dist = root.join("dist");
+        let template = dist.join(super::TEMPLATE);
+        let modules = dist.join(super::MODULES);
+        let nls = dist.join("share/wine/nls");
+        let prefix_dir = root.join("prefix");
+        let exe = root.join("game.exe");
+        std::fs::create_dir_all(template.join("drive_c/windows")).unwrap();
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::create_dir_all(&nls).unwrap();
+        for reg in ["system.reg", "user.reg", "userdef.reg"] {
+            std::fs::write(template.join(reg), b"").unwrap();
+        }
+        std::fs::write(template.join("links.tsv"), b"").unwrap();
+        std::fs::write(modules.join("ntdll.dll"), b"").unwrap();
+        std::fs::write(modules.join("dxgi.dll"), b"").unwrap();
+        std::fs::write(nls.join("sortdefault.nls"), b"").unwrap();
+        std::fs::write(&exe, b"").unwrap();
+
+        let config = super::Config {
+            dist: &dist,
+            prefix: &prefix_dir,
+            drive: None,
+            locale: 0x409,
+            fonts: "",
+            exe: Some(&exe),
+            width: 640,
+            height: 480,
+            jit: true,
+            debug: "",
+            stdout: None,
+        };
+        let (_, drive) = super::prefix(&config).unwrap();
+        let system32 = drive.join("windows/system32");
+        assert!(system32.join("ntdll.dll").symlink_metadata().is_ok());
+        let dxgi = system32.join("dxgi.dll");
+        let check_dxgi = || {
+            if cfg!(feature = "gpu") {
+                assert_eq!(std::fs::read_link(&dxgi).unwrap(), modules.join("dxgi.dll"));
+            } else {
+                assert!(dxgi.symlink_metadata().is_err());
+            }
+        };
+        check_dxgi();
+
+        if cfg!(feature = "gpu") {
+            std::fs::remove_file(&dxgi).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("removed-bundle/dxgi.dll"), &dxgi).unwrap();
+        super::prefix(&config).unwrap();
+        check_dxgi();
+
+        if !cfg!(feature = "gpu") {
+            std::fs::write(&dxgi, b"native").unwrap();
+            super::prefix(&config).unwrap();
+            assert_eq!(std::fs::read(&dxgi).unwrap(), b"native");
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec: WINE-AUD-13
+    #[test]
+    fn prefix_installs_default_gm_dls_without_replacing_user_file() {
+        let root = std::env::temp_dir().join(format!("adv-prefix-gm-dls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let drive = root.join("drive_c");
+        super::super::dmsynth::ensure_gm_dls(&drive).unwrap();
+        let gm = drive.join("windows/system32/drivers/gm.dls");
+        assert_eq!(
+            std::fs::read(&gm).unwrap(),
+            adv_dx::dmsynth::default_gm_dls()
+        );
+        std::fs::write(&gm, b"custom-dls").unwrap();
+        super::super::dmsynth::ensure_gm_dls(&drive).unwrap();
+        assert_eq!(std::fs::read(&gm).unwrap(), b"custom-dls");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Walks `exe`'s imports through the modules beside it, as the loader
+/// resolves them; system modules are the installation's and stay unwalked.
+fn missing_import(exe: &Path, system: &Path) -> Option<String> {
+    let local = exe.parent()?;
+    let find = |directory: &Path, name: &str| {
+        std::fs::read_dir(directory)
+            .ok()?
+            .flatten()
+            .find(|entry| entry.file_name().eq_ignore_ascii_case(name))
+            .map(|entry| entry.path())
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![exe.to_owned()];
+    while let Some(path) = pending.pop() {
+        let image = std::fs::read(&path).ok()?;
+        for module in adv_pe::Pe::parse(&image).ok()?.imports().ok()? {
+            let name = module.dll.to_ascii_lowercase();
+            if name.starts_with("api-ms-")
+                || name.starts_with("ext-ms-")
+                || !seen.insert(name.clone())
+            {
+                continue;
+            }
+            if let Some(path) = find(local, &name) {
+                pending.push(path);
+            } else if find(system, &name).is_none() {
+                return Some(module.dll);
+            }
+        }
+    }
+    None
+}
+
+fn has_missing_dotnet_log(logs: &adv_nt::unix::WineLogCounts) -> bool {
+    logs.entries.keys().any(|(level, channel, func)| {
+        level == "err" && channel == "mscoree" && func == "CLRRuntimeInfo_GetRuntimeHost"
+    })
+}
+
+fn imports_dotnet_entry(exe: &Path) -> bool {
+    let Ok(image) = std::fs::read(exe) else {
+        return false;
+    };
+    let Ok(pe) = adv_pe::Pe::parse(&image) else {
+        return false;
+    };
+    let Ok(imports) = pe.imports() else {
+        return false;
+    };
+    imports.iter().any(|module| {
+        module.dll.eq_ignore_ascii_case("mscoree.dll")
+            && module.imports.iter().any(|imp| {
+                matches!(&imp.name, adv_pe::ImportName::Name { name, .. } if name == "_CorExeMain")
+            })
+    })
+}
+
+#[cfg(test)]
+mod import_tests {
+    use adv_pe::{Import, ImportModule, ImportName, write::DllWriter};
+
+    fn image(name: &str, imports: &[&str]) -> Vec<u8> {
+        let mut writer = DllWriter::new(name, 0x40_0000);
+        let modules: Vec<ImportModule> = imports
+            .iter()
+            .map(|dll| ImportModule {
+                dll: dll.to_string(),
+                imports: vec![Import {
+                    name: ImportName::Ordinal(1),
+                    iat_rva: 0,
+                }],
+            })
+            .collect();
+        writer.imports(&modules).unwrap();
+        writer.finish().unwrap()
+    }
+
+    fn named_image(name: &str, imports: &[(&str, &str)]) -> Vec<u8> {
+        let mut writer = DllWriter::new(name, 0x40_0000);
+        let modules: Vec<ImportModule> = imports
+            .iter()
+            .map(|(dll, func)| ImportModule {
+                dll: (*dll).to_string(),
+                imports: vec![Import {
+                    name: ImportName::Name {
+                        hint: 0,
+                        name: (*func).to_string(),
+                    },
+                    iat_rva: 0,
+                }],
+            })
+            .collect();
+        writer.imports(&modules).unwrap();
+        writer.finish().unwrap()
+    }
+
+    // spec: HOST-LIB-9
+    #[test]
+    fn missing_dotnet_runtime_is_detected_from_wine_logs_or_cor_entry_import() {
+        let mut logs = adv_nt::unix::WineLogCounts::default();
+        assert!(!super::has_missing_dotnet_log(&logs));
+        logs.entries.insert(
+            (
+                "fixme".into(),
+                "mscoree".into(),
+                "CLRRuntimeInfo_GetRuntimeHost".into(),
+            ),
+            1,
+        );
+        assert!(!super::has_missing_dotnet_log(&logs));
+        logs.entries.insert(
+            (
+                "err".into(),
+                "mscoree".into(),
+                "CLRRuntimeInfo_GetRuntimeHost".into(),
+            ),
+            1,
+        );
+        assert!(super::has_missing_dotnet_log(&logs));
+
+        let root = std::env::temp_dir().join(format!("adv-dotnet-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let managed = root.join("launcher.exe");
+        std::fs::write(
+            &managed,
+            named_image("launcher.exe", &[("MSCOREE.DLL", "_CorExeMain")]),
+        )
+        .unwrap();
+        let native = root.join("game.exe");
+        std::fs::write(
+            &native,
+            named_image("game.exe", &[("kernel32.dll", "ExitProcess")]),
+        )
+        .unwrap();
+        assert!(super::imports_dotnet_entry(&managed));
+        assert!(!super::imports_dotnet_entry(&native));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec: HOST-LIB-9
+    #[test]
+    fn the_missing_module_is_named_through_modules_beside_the_program() {
+        let root = std::env::temp_dir().join(format!("adv-missing-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (game, system) = (root.join("game"), root.join("system32"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("kernel32.dll"), b"").unwrap();
+        let exe = game.join("game.exe");
+        std::fs::write(
+            &exe,
+            image(
+                "game.exe",
+                &[
+                    "KERNEL32.dll",
+                    "Engine.dll",
+                    "api-ms-win-core-synch-l1-2-0.dll",
+                ],
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            game.join("engine.DLL"),
+            image("engine.dll", &["kernel32.dll", "MFC42.DLL"]),
+        )
+        .unwrap();
+        assert_eq!(
+            super::missing_import(&exe, &system).as_deref(),
+            Some("MFC42.DLL")
+        );
+        std::fs::write(system.join("mfc42.dll"), b"").unwrap();
+        assert_eq!(super::missing_import(&exe, &system), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Select the next ready parked process in round-robin order after `cursor`,
+/// wrapping around to the lowest ready PID when none strictly exceed `cursor`.
+fn next_ready_pid(
+    ids: &[i32],
+    cursor: i32,
+    idle: &BTreeMap<i32, Option<u64>>,
+    now: u64,
+) -> Option<i32> {
+    let is_ready = |pid: &&i32| {
+        idle.get(*pid)
+            .is_none_or(|deadline| deadline.is_some_and(|deadline| deadline <= now))
+    };
+    let split = ids.partition_point(|&pid| pid <= cursor);
+    ids[split..]
+        .iter()
+        .chain(&ids[..split])
+        .find(is_ready)
+        .copied()
+}
+
+#[cfg(test)]
+mod scheduler_tests {
+    use super::next_ready_pid;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn three_ready_processes_schedule_round_robin_without_starvation() {
+        let mut active = 10;
+        let mut parked: BTreeSet<i32> = [20, 30].into_iter().collect();
+        let idle = BTreeMap::new();
+        let mut scheduled = Vec::new();
+
+        for _ in 0..9 {
+            scheduled.push(active);
+            let cursor = active;
+            let ids: Vec<i32> = parked.iter().copied().collect();
+            let next = next_ready_pid(&ids, cursor, &idle, 0).expect("another process is ready");
+            parked.remove(&next);
+            parked.insert(active);
+            active = next;
+        }
+
+        assert_eq!(scheduled, vec![10, 20, 30, 10, 20, 30, 10, 20, 30]);
+    }
+
+    #[test]
+    fn round_robin_skips_idle_processes_until_deadline_expires() {
+        let ids = [10, 20, 30];
+        let mut idle = BTreeMap::new();
+        idle.insert(20, Some(500));
+        idle.insert(30, None);
+
+        // With cursor=10 and now=100, 20 is waiting until 500 and 30 has no deadline -> wraps to 10.
+        assert_eq!(next_ready_pid(&ids, 10, &idle, 100), Some(10));
+        // Once now reaches 500, 20 becomes ready and is chosen immediately after cursor=10.
+        assert_eq!(next_ready_pid(&ids, 10, &idle, 500), Some(20));
+        // From cursor=20 at now=500, 30 is still idle -> wraps to 10.
+        assert_eq!(next_ready_pid(&ids, 20, &idle, 500), Some(10));
+        // When all parked processes are idle, none is selected.
+        idle.insert(10, Some(600));
+        assert_eq!(next_ready_pid(&ids, 20, &idle, 400), None);
+    }
+}

@@ -1,0 +1,179 @@
+//! Quiet Wine message/clock polling and real notification paths, without a host window.
+#![cfg(any(target_vendor = "apple", target_os = "android"))]
+use adv_cpu::backend::GuestExt;
+use adv_machine::{Outcome, RunResult, SliceResult};
+use adv_runtime::wine::session::{Config, Session, Stop};
+use std::{
+    fs::File,
+    io::Read,
+    os::fd::{AsRawFd, FromRawFd},
+    time::{Duration, Instant},
+};
+
+#[allow(dead_code)]
+mod wine {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../adv-nt/tests/common/wine.rs"
+    ));
+}
+
+fn until(session: &mut Session, output: &mut File, text: &mut String, expected: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !text.contains(expected) {
+        let stop = session.run(Instant::now() + Duration::from_millis(10));
+        let _ = output.read_to_string(text);
+        assert!(matches!(stop, Stop::Paused), "{stop:?}: {text}");
+        assert!(Instant::now() < deadline, "missing {expected}: {text}");
+    }
+}
+
+// spec: PROC-CLOCK-7, PROC-CLOCK-3, PROC-CLOCK-5, PROC-CLOCK-6, WINE-SES-2
+#[test]
+fn wine_peek_and_time_loop_idles_and_notifications_wake_it() {
+    let Some(wine::Wine { dist, probes }) = wine::wine() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("adv-quiet-poll-{}", std::process::id()));
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (mut output, stdout) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    assert_eq!(
+        unsafe { libc::fcntl(output.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        0
+    );
+    let config = Config {
+        dist: &dist,
+        prefix: &root,
+        drive: None,
+        locale: 0x409,
+        fonts: "",
+        exe: Some(&probes.join("quiet_poll.exe")),
+        width: 640,
+        height: 480,
+        jit: true,
+        debug: "",
+        stdout: Some(stdout.as_raw_fd()),
+    };
+    let wake = adv_sync::WakeEvent::new().unwrap();
+    let mut session = Session::start(&config, wake.clone(), |_| Ok(())).unwrap();
+    drop(stdout);
+    let mut text = String::new();
+    session
+        .machine
+        .set_time_skip_source(Some(std::sync::Arc::new(|_| true)));
+    until(&mut session, &mut output, &mut text, "clock_reads=");
+    session.machine.set_time_skip_source(None);
+    // Skipped time proves the 100 ms loop idled. Its read count is not
+    // bounded: every host stall between two reads, such as a slice ending or
+    // the host preempting the run, restarts the proof streak.
+    let skipped = session.machine.sys.scheduling.active_time_skip_us;
+    assert!(
+        skipped >= 50_000,
+        "clock-only loop skipped {skipped} us: {text}"
+    );
+    until(&mut session, &mut output, &mut text, "deadline=");
+    let ready = text
+        .lines()
+        .find(|line| line.starts_with("ready="))
+        .unwrap();
+    let fields: Vec<_> = ready
+        .split_whitespace()
+        .map(|field| u32::from_str_radix(field.split_once('=').unwrap().1, 16).unwrap())
+        .collect();
+    let elapsed: u32 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("deadline="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(elapsed >= 100);
+    // The timed loop may finish before quiet polling settles on a slow host.
+    let waits = session.control_metrics().idle_waits;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while session.control_metrics().idle_waits == waits {
+        let stop = session.run(Instant::now() + Duration::from_millis(10));
+        assert!(matches!(stop, Stop::Paused), "{stop:?}");
+        assert!(Instant::now() < deadline, "quiet polling did not idle");
+    }
+    // The front end owns the input queue. A session already idle when
+    // that queue is signaled returns before another guest slice or wait.
+    let run_time = session.control_metrics().run_time;
+    let waits = session.control_metrics().idle_waits;
+    let schedules = session.machine.sys.stats.total.sched;
+    wake.signal_frontend();
+    assert!(matches!(
+        session.run(Instant::now() + Duration::from_secs(1)),
+        Stop::Paused
+    ));
+    assert_eq!(session.control_metrics().run_time, run_time);
+    assert_eq!(session.control_metrics().idle_waits, waits);
+    assert_eq!(session.machine.sys.stats.total.sched, schedules);
+    assert!(wake.frontend_pending());
+    wake.clear_frontend();
+
+    let before = session.machine.cpu.read_u32(fields[4]).unwrap();
+    wake.take_interrupt();
+    // Bounded so a polling loop that never idles fails instead of hanging.
+    let result = session.machine.run_slice(Duration::from_secs(10));
+    assert!(
+        matches!(result, SliceResult::Complete(RunResult::Idle { .. })),
+        "{result:?}"
+    );
+    let after = session.machine.cpu.read_u32(fields[4]).unwrap();
+    assert!(
+        // Windows empty peeks hand off about once per 100 calls, even
+        // with PM_NOYIELD; the completed-body path preserves that cadence.
+        after - before <= 100,
+        "quiet round took {} peeks",
+        after - before
+    );
+    for source in 1..=6 {
+        match source {
+            1 => session.input(0x100, 0x41, 0x001e0001).unwrap(),
+            2 => adv_drv::user::post_message(&mut session.machine.ext, [fields[0], 0x8000, 2, 0]),
+            3 | 5 => {
+                session
+                    .machine
+                    .visit_context(None, |env| {
+                        let handle = fields[if source == 3 { 1 } else { 3 }];
+                        assert!(matches!(
+                            adv_nt::sync::set_event(env, &[handle, 0]),
+                            Outcome::Return(0)
+                        ));
+                    })
+                    .unwrap();
+            }
+            4 => {
+                session
+                    .machine
+                    .visit_context(None, |env| {
+                        adv_nt::sync::set_audio_event(env, fields[2]).unwrap()
+                    })
+                    .unwrap();
+            }
+            6 => adv_drv::user::post_message(&mut session.machine.ext, [fields[0], 0x8001, 0, 0]),
+            _ => unreachable!(),
+        }
+        let started = Instant::now();
+        wake.signal();
+        if source < 6 {
+            until(
+                &mut session,
+                &mut output,
+                &mut text,
+                &format!("observed={source}"),
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "notification {source}: {text}"
+            );
+        }
+    }
+    let stop = session.run(Instant::now() + Duration::from_secs(10));
+    let _ = output.read_to_string(&mut text);
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}: {text}");
+    assert!(text.contains("observed=6"));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}

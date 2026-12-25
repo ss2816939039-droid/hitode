@@ -1,0 +1,21 @@
+[package]
+name = "adv-cpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Execution layer facade: the platform's x86-32 engine over the engine-neutral core"
+
+[dependencies]
+adv-cpu-a64 = { path = "../adv-cpu-a64" }
+
+[dev-dependencies]
+adv-sync = { path = "../adv-sync" }
+adv-unicorn = { path = "../adv-unicorn" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "code_asm"] }
+serde_json = "1"
+unicorn-engine.workspace = true
+
+[lints]
+workspace = true

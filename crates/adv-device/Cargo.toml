@@ -1,0 +1,75 @@
+[package]
+name = "adv-device"
+description = "Device layer: software surfaces, PCM mixing, resampling and audio output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+device = ["dep:cpal"]
+gpu = ["adv-gpu/backend", "dep:arrayvec", "dep:smallvec", "dep:bytemuck", "dep:objc2", "dep:libc", "dep:serde", "dep:naga"]
+graphics-counters = ["adv-gpu/counters"]
+# FFmpeg movie decoding; needs FFMPEG_DIR (see docs/building.md).
+media = ["dep:ffmpeg-next"]
+# Full DAC rate matrices; `cargo test-full` enables it.
+slow-tests = []
+# Test hooks: graphics fixture capture and executors, and the simulated audio device.
+test-support = []
+
+[dependencies]
+cpal = { version = "0.16", optional = true }
+log.workspace = true
+sha2 = { version = "0.10", features = ["asm"] }
+libc = { version = "0.2", optional = true }
+serde = { version = "1", optional = true, features = ["derive", "rc"] }
+serde_json = "1"
+adv-sync = { path = "../adv-sync" }
+# Without `gpu`, only its damage regions.
+adv-gpu = { path = "../adv-gpu", default-features = false }
+arrayvec = { version = "0.7", optional = true }
+smallvec = { version = "1", optional = true, features = ["const_generics"] }
+rustc-hash = "2.1"
+oxisynth = { version = "0.1.0", features = ["sf3"] }
+rubato = { version = "0.16", default-features = false }
+symphonia = { version = "0.5.5", default-features = false, features = ["pcm", "adpcm", "vorbis"] }
+ogg = "0.9.2"
+ffmpeg-next = { version = "8.0", optional = true, default-features = false, features = ["codec", "format", "software-scaling", "software-resampling"] }
+naga = { version = "=30.0.1", optional = true, features = ["wgsl-in"] }
+bytemuck = { version = "1.23", optional = true, features = ["derive"] }
+
+# One portable outline/raster stack. Font discovery needs no native fontconfig
+# library or unsafe mapping, including on Android.
+skrifa = "0.44"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+zeno = "0.3.3"
+fontdb = { version = "0.24", default-features = false, features = ["fs"] }
+encoding_rs.workspace = true
+
+[dev-dependencies]
+adv-device = { path = ".", features = ["test-support"] }
+adv-display = { path = "../adv-display" }
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+ndk-context = "0.1.1"
+ndk-sys = "0.6"
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
+
+[lints]
+workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { version = "0.6.4", optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError", "NSURL", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGFont", "CGPath"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontCollection", "CTFontDescriptor", "CTFontManager", "objc2-core-graphics"] }

@@ -1,0 +1,572 @@
+//! Game-run types and bookkeeping shared by the macOS and Android hosts.
+use crate::library::{self, LastRun, Library};
+use adv_shell::Session;
+use serde::Serialize;
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Instant};
+use tauri::{Emitter, Manager, WebviewWindow};
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum Finished {
+    Exit {
+        #[serde(rename = "gameId")]
+        game_id: String,
+        #[serde(rename = "exitCode")]
+        exit_code: u8,
+        /// Failure and frame timing for the anonymous report.
+        summary: adv_report::RunSummary,
+        /// What a script wrote to the registry.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        registry: Option<crate::drive::RegistryImport>,
+        /// Font families the game asked for that nothing installed provides;
+        /// kept on this device, never in a report.
+        #[serde(rename = "missingFonts")]
+        missing_fonts: Vec<String>,
+    },
+    Error {
+        #[serde(rename = "gameId")]
+        game_id: String,
+        error: String,
+        /// The failure kind and time bucket; never the error text.
+        summary: adv_report::RunSummary,
+    },
+}
+
+/// A running script: its console's input, and when it first showed a frame
+/// or a dialog. Until then it runs behind the run page (WINE-SES-11).
+pub(crate) struct Script {
+    input: adv_shell::ConsoleInput,
+    shown: Option<Instant>,
+}
+static SCRIPT: Mutex<Option<Script>> = Mutex::new(None);
+static SESSION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Allocates a monotonically increasing generation identifier for a session so
+/// late pause/background checkpoints can never overwrite a completed session.
+pub(crate) fn next_session_gen() -> u64 {
+    SESSION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Persists a live save-tracking checkpoint off both the UI thread and the
+/// execution thread when pausing or backgrounding so a crash or mobile OOM
+/// kill cannot lose newly discovered save paths (HOST-SAVE-6).
+pub(crate) fn checkpoint_saves(
+    app: tauri::AppHandle,
+    game_id: String,
+    set_id: Option<String>,
+    rx: std::sync::mpsc::Receiver<Option<adv_shell::PendingSaves>>,
+    mode: crate::saves::MergeMode,
+    session_gen: u64,
+) {
+    checkpoint_saves_with_done(app, game_id, set_id, rx, mode, session_gen, None);
+}
+
+/// Same as [`checkpoint_saves`], invoking `on_done` once settlement and disk
+/// persistence complete (used on iOS to end a `UIBackgroundTaskIdentifier`).
+pub(crate) fn checkpoint_saves_with_done(
+    app: tauri::AppHandle,
+    game_id: String,
+    set_id: Option<String>,
+    rx: std::sync::mpsc::Receiver<Option<adv_shell::PendingSaves>>,
+    mode: crate::saves::MergeMode,
+    session_gen: u64,
+    on_done: Option<Box<dyn FnOnce() + Send>>,
+) {
+    struct DoneGuard(Option<Box<dyn FnOnce() + Send>>);
+    impl Drop for DoneGuard {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                f();
+            }
+        }
+    }
+    let guard = DoneGuard(on_done);
+    if mode == crate::saves::MergeMode::Disabled {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        if let Ok(Some(pending)) = rx.recv_timeout(std::time::Duration::from_millis(800)) {
+            let observation = pending.settle_offline();
+            if !observation.is_empty() {
+                crate::saves::record_observation(
+                    &app,
+                    &game_id,
+                    set_id.as_deref(),
+                    observation,
+                    mode,
+                    true,
+                    session_gen,
+                );
+            }
+        }
+    });
+}
+
+/// The session of `script`, when prepared for one, has started.
+pub(crate) fn started(script: Option<Script>) {
+    if script.is_some() {
+        *SCRIPT.lock().unwrap() = script;
+    }
+}
+
+/// Sends a line to the running script, as Enter does.
+#[tauri::command]
+pub fn script_input(line: String) -> Result<(), String> {
+    let mut script = SCRIPT.lock().unwrap();
+    let script = script.as_mut().ok_or("no script is running")?;
+    script.input.line(&line).map_err(|e| e.to_string())
+}
+
+/// The running script first showed something: the game view takes over.
+pub(crate) fn shown(window: &WebviewWindow, id: &str) {
+    if let Some(script) = SCRIPT.lock().unwrap().as_mut() {
+        script.shown.get_or_insert_with(Instant::now);
+    }
+    let _ = window.emit("game_shown", id);
+}
+
+/// Records the play session in the library and emits `game_finished`. A
+/// script counts only from when it showed something, and not at all if it
+/// never did. When `exit_code` is `Some(code)`, exits the app after any
+/// pending save-profile write or temporary save-set revert finishes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finished(
+    window: &WebviewWindow,
+    id: String,
+    result: Result<adv_shell::Finished, adv_shell::RunError>,
+    started: Instant,
+    save_mode: crate::saves::MergeMode,
+    save_set_id: Option<String>,
+    revert_to_set_id: Option<String>,
+    session_gen: u64,
+    exit_code: Option<i32>,
+    activity_lease: Option<crate::game_storage::Lease>,
+) {
+    let elapsed = started.elapsed();
+    let played = match SCRIPT.lock().unwrap().take() {
+        Some(script) => script.shown.map(|at| at.elapsed()),
+        None => Some(elapsed),
+    };
+    crate::saves::mark_session_finished(session_gen);
+    let saves = match &result {
+        Ok(finished) => finished.saves.clone(),
+        Err(error) => error.saves.as_deref().cloned(),
+    };
+    let summary = match &result {
+        Ok(finished) => finished.summary.clone(),
+        Err(error) => (*error.summary).clone(),
+    };
+    if let Some(played) = played
+        && let Err(error) = window.state::<Mutex<Library>>().lock().unwrap().finished(
+            &id,
+            played.as_secs() as u32,
+            LastRun {
+                ended: library::now(),
+                summary: Some(summary.clone()),
+                error: result.as_ref().err().map(|error| error.message.clone()),
+            },
+        )
+    {
+        eprintln!("could not save play session: {error}");
+    }
+    let save_id = id.clone();
+    let payload = match result {
+        Ok(finished) => Finished::Exit {
+            game_id: id,
+            exit_code: finished.exit_code,
+            summary,
+            registry: finished
+                .registry
+                .map(|report| crate::drive::RegistryImport {
+                    entries: report.entries,
+                    normalized_wow64: report.normalized_wow64,
+                }),
+            missing_fonts: finished.missing_fonts,
+        },
+        Err(error) => Finished::Error {
+            game_id: id,
+            summary,
+            error: error.message,
+        },
+    };
+    let _ = window.emit("game_finished", payload);
+    let network_game = crate::network::ended();
+    let needs_post_save = save_mode != crate::saves::MergeMode::Disabled
+        || revert_to_set_id.is_some()
+        || network_game.is_some();
+    if needs_post_save {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut lease = activity_lease;
+            if let Some(observation) = saves
+                && save_mode != crate::saves::MergeMode::Disabled
+            {
+                crate::saves::record_observation(
+                    &app,
+                    &save_id,
+                    save_set_id.as_deref(),
+                    observation,
+                    save_mode,
+                    false,
+                    session_gen,
+                );
+            }
+            if let Some(revert_to) = revert_to_set_id {
+                crate::save_sets::revert_temporary_set_after_run(&app, &save_id, &revert_to);
+            }
+            if let Some(game) = &network_game
+                && let Err(error) = crate::network::clear_after_play(&app, game)
+            {
+                log::warn!("network: {error}");
+            }
+            // Hold the Activity lease across local save settlement, temporary-set
+            // revert, active-head capture, and durable Outbox enqueue so neither a
+            // rapid relaunch nor an abrupt app quit can race or drop pending uploads.
+            let cloud_queued = if save_mode != crate::saves::MergeMode::Disabled {
+                crate::sync_lan::capture_head_after_run(&app, &save_id);
+                crate::sync_lan::mark_all_peers_pending_for_game(&app, &save_id);
+                crate::sync_cloud::enqueue_after_game_exit(&app, &save_id)
+            } else {
+                None
+            };
+            if let Some(copy) = &network_game
+                && save_mode != crate::saves::MergeMode::Disabled
+            {
+                let quitting = exit_code.is_some();
+                crate::network::saves::after_play(&app, copy, &save_id, lease.take(), quitting);
+            }
+            drop(lease.take());
+            if save_mode != crate::saves::MergeMode::Disabled {
+                if exit_code.is_some() {
+                    // Whole-app quit: LAN outbox is already persisted above; give
+                    // Cloud a bounded flush (persisting pending on timeout/error).
+                    crate::sync_cloud::push_after_game_exit(&app, &save_id, true, cloud_queued);
+                } else {
+                    // Normal game exit: push LAN in its own thread so sleeping peers never delay
+                    // WebDAV/S3 upload or post-exit feedback.
+                    let lan_app = app.clone();
+                    let lan_id = save_id.clone();
+                    std::thread::spawn(move || {
+                        crate::sync_lan::push_after_game_exit(&lan_app, &lan_id);
+                    });
+                    crate::sync_cloud::push_after_game_exit(&app, &save_id, false, cloud_queued);
+                }
+            }
+            if let Some(code) = exit_code {
+                let exit_app = app.clone();
+                let _ = app.run_on_main_thread(move || exit_app.exit(code));
+            }
+        });
+    } else {
+        drop(activity_lease);
+        if let Some(code) = exit_code {
+            window.app_handle().exit(code);
+        }
+    }
+}
+
+pub(crate) fn upscaler(name: &str) -> Result<adv_shell::Upscaler, String> {
+    use adv_shell::Upscaler;
+    match name {
+        "off" => Ok(Upscaler::Off),
+        "anime4k" => Ok(Upscaler::Anime4k),
+        "cunny" => Ok(Upscaler::Cunny),
+        "artcnn" => Ok(Upscaler::Artcnn),
+        "k7" => Ok(Upscaler::K7),
+        _ => Err("unknown upscaling filter".into()),
+    }
+}
+
+/// The Windows a game sees, as the advanced settings store it.
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct System {
+    region: Option<adv_report::Region>,
+    time_zone: Option<String>,
+    windows: Option<adv_report::Windows>,
+    date_offset_days: i32,
+    variables: Vec<(String, String)>,
+    sound_bank: Option<PathBuf>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playback {
+    #[serde(default)]
+    tuning: adv_report::Tuning,
+    #[serde(default)]
+    system: System,
+    scale: String,
+    #[serde(default)]
+    custom_aspect: Option<u16>,
+    #[serde(default)]
+    custom_zoom: Option<u16>,
+    volume: u8,
+    muted: bool,
+    toggle: bool,
+    /// Android always pauses in the background (AND-APP-3).
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    pub(crate) pause_in_background: bool,
+    discs: Vec<std::path::PathBuf>,
+    font_files: Vec<std::path::PathBuf>,
+    font_families: std::collections::BTreeMap<String, String>,
+    smoothing: Option<bool>,
+    /// Optional one-shot executable (relative to the game folder or absolute)
+    /// launched in this game's Wine environment without changing its main exe.
+    #[serde(default)]
+    exe: Option<String>,
+    /// Saved launch arguments by executable path relative to the game folder.
+    #[serde(default)]
+    launch_arguments: BTreeMap<String, String>,
+}
+
+pub(crate) struct GameLaunch {
+    pub(crate) exe: PathBuf,
+    data_dir: PathBuf,
+    codepage: u32,
+    installation: (Option<String>, Option<PathBuf>),
+    main_arguments: String,
+}
+impl Playback {
+    pub(crate) fn launch(&self, app: &tauri::AppHandle, id: &str) -> Result<GameLaunch, String> {
+        let library = app.state::<Mutex<Library>>();
+        let library = library.lock().unwrap();
+        let (exe, data_dir, codepage) = library.launch(id).map_err(|e| e.to_string())?;
+        let installation = library.installation(id).map_err(|e| e.to_string())?;
+        let main_arguments = if self.exe.is_none()
+            && installation.0.is_none()
+            && !self.launch_arguments.is_empty()
+        {
+            let game = &library.games[library.game(id).map_err(|e| e.to_string())?];
+            self.launch_arguments
+                .get(&game.exe)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(GameLaunch {
+            exe,
+            data_dir,
+            codepage,
+            installation,
+            main_arguments,
+        })
+    }
+
+    /// Whether this run starts a script rather than the game or a program:
+    /// it stays behind the run page until it shows something.
+    pub(crate) fn script(&self) -> bool {
+        self.exe.as_deref().is_some_and(|exe| {
+            std::path::Path::new(exe)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd")
+                })
+        })
+    }
+
+    /// Prepare files off the UI thread before creating the native view.
+    pub(crate) async fn prepare(
+        &self,
+        app: &tauri::AppHandle,
+        id: &str,
+        launch: GameLaunch,
+    ) -> Result<(adv_shell::Options, Option<Script>, crate::saves::MergeMode), String> {
+        let GameLaunch {
+            exe,
+            data_dir,
+            codepage,
+            installation: (setup, program_files),
+            main_arguments,
+        } = launch;
+        // Another program of the game runs on the game's drives, its folder
+        // still the program drive (WINE-SES-12).
+        let program = self.exe.as_ref().map(|target| {
+            let candidate = std::path::Path::new(target);
+            match exe.parent() {
+                Some(folder) if candidate.is_relative() => folder.join(candidate),
+                _ => candidate.to_path_buf(),
+            }
+        });
+        // Before the check below: this brings back a program that is missing.
+        #[cfg(not(windows))]
+        let network = {
+            let (app, exe, discs) = (app.clone(), exe.clone(), self.discs.clone());
+            tauri::async_runtime::spawn_blocking(move || crate::network::attach(&app, &exe, &discs))
+                .await
+                .map_err(|e| e.to_string())??
+        };
+        match std::fs::metadata(program.as_deref().unwrap_or(&exe)) {
+            _ if setup.is_some() => {}
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err("launch_missing_file".into()),
+            Err(error) => {
+                return Err(match error.kind() {
+                    std::io::ErrorKind::NotFound => "launch_missing_file".into(),
+                    std::io::ErrorKind::PermissionDenied => "launch_folder_access".into(),
+                    _ => error.to_string(),
+                });
+            }
+        }
+        let mut options = self.options(exe, data_dir.clone(), codepage)?;
+        #[cfg(not(windows))]
+        {
+            options.network = network;
+        }
+        options.main_arguments = main_arguments;
+        options.program = program.map(|path| adv_shell::Program {
+            image: adv_shell::ProgramImage::Host(path),
+            arguments: String::new(),
+        });
+        // A script's console is the run page's (WINE-SES-11).
+        let mut script = None;
+        if self.script() {
+            let window = app.clone();
+            let game = id.to_owned();
+            let (console, input) = adv_shell::Console::piped(codepage, move |text| {
+                let _ = window.emit("script_output", (&game, text));
+            })
+            .map_err(|e| e.to_string())?;
+            options.console = Some(console);
+            script = Some(Script { input, shown: None });
+        }
+        let save_mode = if setup.is_some() || self.script() {
+            crate::saves::MergeMode::Disabled
+        } else if self.exe.is_some() {
+            crate::saves::MergeMode::AuxProgram
+        } else {
+            crate::saves::MergeMode::MainGame
+        };
+        // A pending install runs its disc's setup with no game yet; both put
+        // `C:\Program Files` in the folder the player chose.
+        if let Some(setup) = setup {
+            options.run_alone(adv_shell::Program {
+                image: adv_shell::ProgramImage::Guest(setup),
+                arguments: String::new(),
+            });
+        }
+        options.install_dir = program_files;
+        crate::drive::apply(app, &mut options)?;
+        if let Ok(cache_root) = app.path().app_cache_dir() {
+            // tools/dev.py opts in just this launcher process via adb run-as.
+            #[cfg(all(target_os = "android", debug_assertions))]
+            {
+                options.debug |= std::fs::read_to_string(cache_root.join("hitode-debug"))
+                    .is_ok_and(|pid| pid.trim() == std::process::id().to_string());
+            }
+            let gpu_root = cache_root.join("gpu");
+            options.gpu_health_dir = Some(gpu_root.clone());
+            if let Some(game_id) = data_dir.file_name() {
+                options.d3d9_shader_cache = Some(gpu_root.join(game_id));
+            }
+        }
+        let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || crate::distribution::prepare_in(&app_data))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok((options, script, save_mode))
+    }
+
+    pub(crate) fn apply(&self, session: &Session) -> Result<(), String> {
+        let scale = match self.scale.as_str() {
+            "fit" => adv_shell::Scaling::Fit,
+            "int" => adv_shell::Scaling::Integer,
+            "stretch" => adv_shell::Scaling::Stretch,
+            "custom" => adv_shell::Scaling::Custom {
+                aspect: self.custom_aspect.unwrap_or(1778).clamp(500, 3000),
+                zoom: self.custom_zoom.unwrap_or(1000).clamp(500, 1000),
+            },
+            _ => return Err("unknown scaling mode".into()),
+        };
+        session.set_scaling(scale);
+        session.set_volume(if self.muted { 0 } else { self.volume });
+        session.set_fast_forward_toggle(self.toggle);
+        Ok(())
+    }
+
+    /// Game options from the library entry and these playback settings.
+    pub(crate) fn options(
+        &self,
+        exe: std::path::PathBuf,
+        data_dir: std::path::PathBuf,
+        codepage: u32,
+    ) -> Result<adv_shell::Options, String> {
+        let mut options = adv_shell::Options::new(exe, data_dir);
+        options.codepage = Some(codepage);
+        options.apply_playback(self.tuning)?;
+        let system = self.system.clone();
+        options.apply_system(adv_shell::System {
+            region: system.region,
+            time_zone: system.time_zone,
+            windows: system.windows,
+            date_offset_days: system.date_offset_days,
+            variables: system.variables,
+            sound_bank: system.sound_bank,
+        })?;
+        // Mount up to four discs simultaneously on D:–G:; any additional discs
+        // remain swappable into D: at runtime (WINE-SES-13).
+        options.cdroms = self
+            .discs
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(i, p)| ((b'D' + i as u8) as char, p.clone()))
+            .collect();
+        options.font_files = self.font_files.clone();
+        options.font_families = self.font_families.clone();
+        options.font_smoothing = self.smoothing;
+        Ok(options)
+    }
+}
+
+/// Waits off the UI thread until the game's thread has changed the disc.
+pub async fn disc_changed(
+    result: std::sync::mpsc::Receiver<Result<(), String>>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        result
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "the game did not change the disc".to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Waits briefly for a live report snapshot from the execution thread; if the
+/// execution thread does not answer within 1.2s, returns a wedged snapshot.
+pub async fn live_summary_wait(
+    result: std::sync::mpsc::Receiver<adv_report::RunSummary>,
+    settings: adv_report::Settings,
+) -> Result<adv_report::RunSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut summary = match result.recv_timeout(std::time::Duration::from_millis(1200)) {
+            Ok(summary) => summary,
+            Err(_) => adv_report::RunSummary {
+                run: Some(adv_report::RunInfo {
+                    jit: true,
+                    stop: adv_report::StopReason::LiveSnapshot,
+                    exit_code: None,
+                    processes: 1,
+                    failed_is_child: false,
+                    crash: None,
+                    dialogs_shown: 0,
+                    present_size: None,
+                }),
+                hang: Some(adv_report::HangSnapshot {
+                    exec_thread_responsive: false,
+                    idle_wait_pct: None,
+                    threads: Vec::new(),
+                    top_boundaries: Vec::new(),
+                }),
+                ..Default::default()
+            },
+        };
+        summary.settings = Some(settings);
+        summary
+    })
+    .await
+    .map_err(|error| error.to_string())
+}

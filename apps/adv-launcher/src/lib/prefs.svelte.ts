@@ -1,0 +1,175 @@
+/** Persisted launcher-wide preferences. */
+import { DEFAULT_SKIN, resolveSkin, type SkinId, type ImmersiveBackground, type Backdrop } from "./skins";
+import type { GuestSystem, Tuning } from "./report";
+import type { LibrarySort } from "./arrange";
+import { snapCollageScale } from "./collage";
+
+export type Theme = "system" | "light" | "dark";
+export type Accent = "blue" | "sky" | "teal" | "green" | "amber" | "pink" | "violet" | "graphite";
+export type Language = "auto" | "zh" | "ja" | "en";
+/** How the game frame fills the window; per-game settings may also stretch. */
+export type Scale = "fit" | "int";
+export type Filter = "off" | "anime4k" | "cunny" | "artcnn" | "k7";
+/** Whether the fast-forward key works while held or toggles. */
+export type FastForward = "hold" | "toggle";
+/** Phones and tablets: touches click where they land, or move a cursor. */
+export type TouchMode = "direct" | "trackpad";
+
+export interface Prefs {
+  skin: SkinId;
+  backdrop: Backdrop;
+  immersiveBackground: ImmersiveBackground;
+  tidyCollage: boolean;
+  stickerScale: number;
+  theme: Theme;
+  volume: number;
+  muted: boolean;
+  accent: Accent;
+  /** Blur covers of games marked adult until revealed. */
+  blurAdult: boolean;
+  cardText: "left" | "center" | "hidden";
+  dimOfflineCards: boolean;
+  language: Language;
+  scale: Scale;
+  filter: Filter;
+  fastForward: FastForward;
+  pauseInBackground: boolean;
+  showFps: boolean;
+  tuning: Tuning;
+  system: GuestSystem;
+  /** Fetch titles and covers from VNDB. */
+  fetchVndb: boolean;
+  coverQuality: "high" | "medium" | "low";
+  /** Whether the user has chosen automatic or manual VNDB lookup. */
+  vndbAsked: boolean;
+  trackPlayTime: boolean;
+  autoCheckUpdates: boolean;
+  lastUpdateCheck: number;
+  touchMode: TouchMode;
+  /** Phones and tablets: the touch controls beside the game are expanded. */
+  touchControls: boolean;
+  /** Phones and tablets: hide all persistent in-game controls, including the pull handle. */
+  hideControls: boolean;
+  /** Phones and tablets: the hidden-controls recall hint has been shown once. */
+  hideControlsHintSeen: boolean;
+  /** iOS: ask for JIT whenever the launcher opens, once a pairing file is imported. */
+  autoJit: boolean;
+  /** iOS: Files copies picked game folders into the app, for signatures that get no access to them. */
+  copyImports: boolean;
+  /** iOS: a folder was read in place, or the advice to copy it instead has been shown. */
+  folderAccessHintSeen: boolean;
+  /** iOS: the LiveContainer folder-import guidance has been shown. */
+  liveContainerImportHintSeen: boolean;
+  /** iOS: permanently dismiss library and game-launch JIT warnings. */
+  hideJitWarnings: boolean;
+  /** iOS: permanently dismiss the library's missing memory extension warning. */
+  hideMemoryWarning: boolean;
+  /** iOS: the one-time missing memory extension dialog has been shown. */
+  memoryNoticeSeen: boolean;
+  librarySort: LibrarySort;
+  /** Pinching the library grid changes the covers per row. */
+  pinchZoom: boolean;
+  /** Smallest cover width in px of the library grid, in the sidebar and phone layouts. */
+  cardWide: number;
+  cardPhone: number;
+}
+
+const KEY = "adv-launcher.prefs";
+const defaults: Prefs = {
+  skin: DEFAULT_SKIN.id,
+  backdrop: "blended",
+  immersiveBackground: "beam",
+  tidyCollage: false,
+  stickerScale: 1,
+  theme: "system",
+  volume: 70,
+  muted: false,
+  accent: "blue",
+  blurAdult: true,
+  cardText: "center",
+  dimOfflineCards: true,
+  language: "auto",
+  scale: "fit",
+  filter: "off",
+  fastForward: "hold",
+  pauseInBackground: true,
+  showFps: false,
+  tuning: {},
+  system: {},
+  fetchVndb: false,
+  coverQuality: "high",
+  vndbAsked: false,
+  trackPlayTime: true,
+  autoCheckUpdates: true,
+  lastUpdateCheck: 0,
+  touchMode: "direct",
+  touchControls: true,
+  hideControls: false,
+  hideControlsHintSeen: false,
+  autoJit: true,
+  copyImports: false,
+  folderAccessHintSeen: false,
+  liveContainerImportHintSeen: false,
+  hideJitWarnings: false,
+  hideMemoryWarning: false,
+  memoryNoticeSeen: false,
+  librarySort: "recent",
+  pinchZoom: true,
+  cardWide: 144,
+  cardPhone: 96,
+};
+
+function load(): Prefs {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const { skinVersion, ...saved } = JSON.parse(raw);
+      // The previous filter choices were preview-only controls.
+      if (saved.filter === "smooth" || saved.filter === "sharp") saved.filter = "off";
+      // Keep the former opt-out when migrating the title switch.
+      if (!["left", "center", "hidden"].includes(saved.cardText)) {
+        saved.cardText = saved.showCardTitles === false ? "hidden" : defaults.cardText;
+      }
+      delete saved.showCardTitles;
+      const values = { ...defaults, ...saved };
+      if (!["high", "medium", "low"].includes(values.coverQuality)) values.coverQuality = defaults.coverQuality;
+      if (!Number.isFinite(values.stickerScale) || values.stickerScale < .5 || values.stickerScale > 2)
+        values.stickerScale = defaults.stickerScale;
+      else values.stickerScale = snapCollageScale(values.stickerScale);
+      // Older profiles stored Columns even when the player never chose a style.
+      // Start them on Float once, then honor any subsequent choice.
+      if (skinVersion === undefined) {
+        values.skin = defaults.skin;
+        persist(values);
+      }
+      return values;
+    }
+  } catch {
+    // Storage may be unavailable; fall back to defaults.
+  }
+  return { ...defaults };
+}
+
+// A local debugger grants control of the game. Do not persist the opt-in.
+export const debugging = $state({ enabled: false, damage: false });
+export const prefs = $state<Prefs>(load());
+
+export const appearance = {
+  get skin() { return resolveSkin(prefs.skin); },
+  get gallery() { return this.skin.layout === "immersive" || this.skin.layout === "collage"; },
+  get floatingLibrary() { return this.skin.layout === "floating"; },
+  get cardPanels() { return this.skin.panels === "cards"; },
+  get cardMenu() { return this.skin.menu === "cards"; },
+};
+
+export function savePrefs(): void {
+  persist(prefs);
+}
+
+function persist(values: Prefs): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ ...values, skinVersion: 1 }));
+  } catch {
+    // Not persisted this session.
+  }
+}

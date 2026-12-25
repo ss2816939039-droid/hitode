@@ -1,0 +1,508 @@
+{
+  "source": "Microsoft Windows SDK 10.0.26100.0",
+  "header": "um/vfw.h",
+  "sha256": "14b6d9f7999e2a2480a287d841de7460e29d73ea5204422c23b78d52084b9459",
+  "target": "x86 VFWAPI (__stdcall), DWORD/UINT/LPARAM/BOOL, HDRAWDIB (HANDLE) and pointers are 32 bits",
+  "input": "data/abi/sdk-input.tsv",
+  "output": "data/abi/signatures.tsv via tools/abi/Metadata.cs",
+  "documentation": [
+    "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-icinstall",
+    "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-icremove",
+    "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibopen",
+    "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibclose",
+    "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibdraw"
+  ],
+  "directshow_error_text": {
+    "scope": "仅补充 quartz.dll!AMGetErrorTextA；不扩展 W 或其他 DirectShow 导出",
+    "source": "Microsoft Windows SDK 10.0.26100.0 um/errors.h 及 x86 quartz.lib",
+    "header_sha256": "822217c1ecfca68418c4fa287fa40800e0dc7b8b45457d693ab026696745af29",
+    "sdk_library_sha256": "7bd7299322fb1c40ea209f11edbe6d2e6bd47d010249762bf0b6bc75ec9d7265",
+    "declaration": "DWORD WINAPI AMGetErrorTextA(HRESULT hr, LPSTR pbuffer, DWORD MaxLen);",
+    "target": "x86 WINAPI 为 __stdcall，三个 32 位参数，HRESULT 为 i32，DWORD 返回值和容量为 u32；SDK 导入为 _AMGetErrorTextA@12",
+    "behavior": "错误文本查询失败返回零；当前无字符串表，显式告警并保留输出和 LastError，不改变影片 HRESULT 或图状态",
+    "native_verification": "自造未知 HRESULT 在容量 256/1/0 下均返回零并保留填充缓冲；已知消息容量不足也保留缓冲，未知码的原生 LastError 为 317",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/api/errors/nf-errors-amgeterrortexta"
+  },
+  "drawdib_open": {
+    "scope": "仅补充 msvfw32.dll!DrawDibOpen/Close/Draw，不扩展其他 DrawDib 函数",
+    "declaration": "typedef HANDLE HDRAWDIB; extern HDRAWDIB VFWAPI DrawDibOpen(void);",
+    "return": "HDRAWDIB 是 HANDLE 别名，按 32 位 handle ABI 分类；成功返回 DrawDib DC 句柄，失败返回 NULL",
+    "calling_convention": "VFWAPI 展开为 WINAPI，x86 为 __stdcall；无参数，栈参数字数为零",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibopen"
+  },
+  "drawdib_draw_close": {
+    "scope": "DrawDibClose 的一个 HDRAWDIB 参数和 DrawDibDraw 的十三个参数按 SDK 精确投影；二者均返回 BOOL",
+    "declarations": "BOOL VFWAPI DrawDibClose(HDRAWDIB hdd); BOOL VFWAPI DrawDibDraw(HDRAWDIB hdd, HDC hdc, int xDst, int yDst, int dxDst, int dyDst, LPBITMAPINFOHEADER lpbi, LPVOID lpBits, int xSrc, int ySrc, int dxSrc, int dySrc, UINT wFlags);",
+    "native_verification": "自造 8/32 位正高度 BI_RGB DIB 验证左上源坐标、裁剪、缩放、NULL bits 连续存储、零尺寸、关闭后失效及 LastError 保留；flags=0 将目标 DC 的伸缩模式改为 COLORONCOLOR",
+    "behavior": "DrawDib 句柄归共用 Objects；flags=0 的 40 字节 BI_RGB 8/32 位数据复用 GDI 的 DIB 解码、DC 状态、surface 与 clip；其余 flags、压缩和格式显式告警失败",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibclose",
+      "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-drawdibdraw"
+    ]
+  },
+  "legacy_nt_dos_path": {
+    "scope": "ntdll.dll!RtlDosPathNameToNtPathName_U only; no WithStatus export is projected",
+    "source": "Microsoft Learn WithStatus four-pointer declaration, Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib, and the installed Microsoft x86 ntdll.dll BOOLEAN wrapper; neither function is present in pinned WinMD",
+    "return": "BOOLEAN is an unsigned byte returned in AL, projected to the same u32 ABI kind used for byte primitives; upper EAX bits are unspecified and are not NTSTATUS",
+    "stack": "SDK import _RtlDosPathNameToNtPathName_U@16 and native wrapper RET 16; four 32-bit pointers",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "oracle_dll_sha256": "56770f0c0b47f313662444f3ecf77257be36f1b82ddb36be14555790fca2f430",
+    "native_abi_verification": "RVA 0x6a5a0 U wrapper calls the same path conversion as WithStatus, returns setns AL or xor AL,AL, and pops 16 bytes. Authored x86 oracle checks BOOLEAN, descriptor byte lengths, FilePart/RelativeName aliasing, empty failure, and RtlFreeUnicodeString allocation ownership. No DLL bytes are bundled.",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/devnotes/rtldospathnametontpathname_u_withstatus"
+  },
+  "native_create_file": {
+    "scope": "ntdll.dll!ZwCreateFile only; no other Nt/Zw exports are projected",
+    "source": "Microsoft Windows SDK 10.0.26100.0 um/winternl.h NtCreateFile declaration; Microsoft documents identical Nt/Zw user-mode behavior",
+    "header_sha256": "a43424486349c38f697c009512dfe4eb8fca733d7665afab42f50752170b9785",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS and eleven 32-bit arguments; SDK ntdll.lib declares both _NtCreateFile@44 and _ZwCreateFile@44",
+    "native_verification": "Authored x86 ZwCreateFile oracle opens its own target file and checks FILE_OPENED, failure HANDLE/IO_STATUS_BLOCK output preservation, and LastError; no host DLL bytes or game data are bundled",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatefile",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_query_file": {
+    "scope": "ntdll.dll!NtQueryInformationFile and ZwQueryInformationFile; FileStandardInformation (5) and FilePositionInformation (14), with other classes explicitly unavailable",
+    "source": "Microsoft Learn wdm.h ZwQueryInformationFile declaration; this declaration is absent from the installed user-mode winternl.h and pinned WinMD",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS, HANDLE and pointers, ULONG length and signed 32-bit FILE_INFORMATION_CLASS; SDK ntdll.lib declares both _NtQueryInformationFile@20 and _ZwQueryInformationFile@20",
+    "native_verification": "Authored x86 ZwQueryInformationFile probe verifies 8-byte CurrentByteOffset, 64-bit seek/read cursor, IOSB byte count, error-output/LastError preservation, and attributes-only/overlapped native handles; no DLL or game bytes are bundled",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwqueryinformationfile",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_file_position_information",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_file_standard_information",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_set_file": {
+    "scope": "ntdll.dll!NtSetInformationFile and ZwSetInformationFile; the same five-argument FilePositionInformation (14) setter",
+    "source": "Microsoft Learn wdm.h ZwSetInformationFile declaration; absent from installed user-mode winternl.h and pinned WinMD",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS, HANDLE and pointers, ULONG length and signed 32-bit FILE_INFORMATION_CLASS; SDK ntdll.lib declares both _NtSetInformationFile@20 and _ZwSetInformationFile@20",
+    "native_verification": "Authored x86 probe verifies 64-bit position, success IOSB (STATUS_SUCCESS, 0), preserved input/LastError, negative/short/NULL failures, and mapped readonly IOSB completion failure after the seek; attributes-only and overlapped handles also accept this setter",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwsetinformationfile",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_file_position_information",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_read_file": {
+    "scope": "ntdll.dll!ZwReadFile only; synchronous current-position or explicit-offset reads through the shared file owner",
+    "source": "Microsoft Learn WDM ZwReadFile nine-parameter declaration and user-mode Nt/Zw equivalence; absent from installed user-mode winternl.h and pinned WinMD",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS and nine 32-bit stack words; SDK ntdll.lib declares both _NtReadFile@36 and _ZwReadFile@36; PIO_APC_ROUTINE pointer type from SDK winternl.h",
+    "native_verification": "Authored x86 read oracle verifies current/explicit/-2 sentinel positions, partial and complete EOF, zero length, failed explicit EOF preserving the cursor, read-access checks, and writable IOSB/buffer preflight before any data or cursor changes; LastError remains unchanged",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwreadfile",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_close": {
+    "scope": "ntdll.dll!ZwClose only; no broader Nt/Zw export family is projected",
+    "source": "Microsoft Windows SDK 10.0.26100.0 um/winternl.h NtClose declaration, SDK Nt/Zw x86 ntdll.lib imports, and documented user-mode equivalence",
+    "header_sha256": "a43424486349c38f697c009512dfe4eb8fca733d7665afab42f50752170b9785",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS and one 32-bit HANDLE; SDK imports _NtClose@4 and _ZwClose@4; neither name exists in pinned WinMD",
+    "native_verification": "Authored x86 oracle checks file/event close, duplicate alias surviving original close, double/null/invalid/legacy stdio failures, pseudo-process/thread no-op success, unchanged LastError, and STATUS_HANDLE_NOT_CLOSABLE for protected native handles; no DLL or game bytes are bundled",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntclose",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwclose",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_virtual_memory": {
+    "scope": "ntdll.dll!NtAllocateVirtualMemory/ZwAllocateVirtualMemory and NtFreeVirtualMemory/ZwFreeVirtualMemory only; current/remote allocation and current-process free reuse the kernel32 reservation owner",
+    "source": "Microsoft Learn ntifs.h declarations and documented user-mode Nt/Zw equivalence, corroborated by Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib imports; absent from pinned WinMD",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS; HANDLE, PVOID*, ULONG_PTR, PSIZE_T and ULONG each occupy one 32-bit stack word; allocate uses six words and free uses four",
+    "native_verification": "Authored no-UI native calls confirm null-base MEM_COMMIT, explicit granule alignment, page-rounded extents, decommit/release output values and selected failure statuses; no host DLL or game bytes are bundled",
+    "limitations": "Nonzero ZeroBits, protection modifiers, remote NT free and partial reservation release explicitly return STATUS_NOT_IMPLEMENTED; allocation retains the shared remote-process service path",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntallocatevirtualmemory",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntfreevirtualmemory",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-nt-and-zw-versions-of-the-native-system-services-routines"
+    ]
+  },
+  "native_continue": {
+    "scope": "ntdll.dll!NtContinue only; no NtContinueEx, remote-thread context or general native-service projection",
+    "source": "DynamoRIO primary raw NT syscall declaration (PCONTEXT, BOOLEAN) corroborated by the installed Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib _NtContinue@8 import; SDK winnt.h defines the i386 CONTEXT layout",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI (__stdcall), signed 32-bit NTSTATUS; PCONTEXT and BOOLEAN occupy two 32-bit stack words, only the low eight bits of TestAlert are significant",
+    "declaration": "https://github.com/DynamoRIO/dynamorio/blob/b81b41cb47ad99b6f1e7b53a6608abd0183133cf/core/win32/ntdll.c",
+    "native_verification": "No invocation contract observed. The export remains a declared strict generated thunk; no CPU state or context continuation semantics are fabricated"
+  },
+  "native_initializer_exports": {
+    "scope": "NtQuerySection, NtOpenKey, NtCreateKey, NtQueryKey, NtQueryObject, NtEnumerateKey, NtEnumerateValueKey, NtSetInformationProcess, RtlAcquirePebLock, RtlReleasePebLock, NtWriteVirtualMemory, NtReadVirtualMemory, CsrClientCallServer, NtResumeThread, RtlQueryEnvironmentVariable_U, NtQueryFullAttributesFile, NtQueryVirtualMemory, NtDuplicateObject, NtQueryDirectoryFile, NtQueryAttributesFile, and the NtCreateFile/NtReadFile/NtQueryInformationFile aliases only",
+    "source": "Microsoft SDK winternl.h where declared, Microsoft Learn NtQuerySection and NtQueryDirectoryFile, and the pinned primary phnt/DynamoRIO declarations for exports absent from public SDK headers",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "phnt_commit": "53fbbdc5b5d2b08761db1c7b26bfa8c820924356",
+    "declarations": [
+      "https://github.com/winsiderss/phnt/tree/53fbbdc5b5d2b08761db1c7b26bfa8c820924356",
+      "https://github.com/DynamoRIO/dynamorio/blob/b81b41cb47ad99b6f1e7b53a6608abd0183133cf/core/win32/ntdll.c",
+      "https://learn.microsoft.com/en-us/windows/win32/devnotes/ntquerysection",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfile"
+    ],
+    "target": "Every curated export's exact x86 stdcall decoration was verified in the hashed SDK ntdll.lib. HANDLE, pointers, ULONG/SIZE_T, BOOLEAN and signed information-class enums each occupy one 32-bit stack word. PEB lock functions have no parameters and return VOID; other supplemental entries return signed NTSTATUS. RtlNtStatusToDosError is selected directly from pinned WinMD.",
+    "behavior": "Declarations publish guest-readable EAT entries. Implemented entries retain their shared generic owners; remaining unimplemented calls stop through strict generated thunks, without invented success or NT server behavior. Three Nt file aliases share their existing typed Zw owner and documented user-mode semantics."
+  },
+  "legacy_d3dx_math": {
+    "source": "Microsoft Learn legacy D3dx9math.h declarations; Scaling/Translation additionally verified in Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet package (not present in pinned WinMD or installed modern SDK)",
+    "scope": "d3dx9_43.dll: D3DXMatrixMultiply, D3DXMatrixTranspose, D3DXMatrixScaling, D3DXMatrixTranslation, D3DXMatrixLookAtLH, D3DXVec3Project, D3DXMatrixRotationYawPitchRoll, D3DXMatrixRotationY, D3DXMatrixPerspectiveFovLH, D3DXVec4Transform, D3DXVec3TransformCoord, D3DXVec3Transform, D3DXVec3CatmullRom only",
+    "target": "x86 __stdcall and pointer return. Existing helpers have 3/2/4/6 pointer arguments; Scaling/Translation have one matrix pointer and three 32-bit FLOAT stack values. Matrix 64 bytes, vector 12 bytes; D3DVIEWPORT9 layout from pinned WinMD",
+    "headers": {
+      "d3dx9math.h": "27ac937a3eb64f9ed917a4265ac4e1f6817a94bd15ca7a5cc1eb63c2cb9ea1d9"
+    },
+    "native_abi_verification": "Authored x86 probe against installed Microsoft d3dx9_43.dll verifies pointer returns, stack convention, alias, row-vector and LH viewport conventions; no DLL or header is bundled",
+    "oracle_dll_sha256": "0b28546be22c71834501f7d7185ede5d79742457331c7ee09efc14490dd64f5f",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixmultiply",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixtranspose",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixscaling",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixtranslation",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixlookatlh",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec3project",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixrotationyawpitchroll",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixrotationy",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixperspectivefovlh",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec4transform",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec3transformcoord",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec3transform",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec3catmullrom"
+    ],
+    "pose_projection": "Same official d3dx9math.h header hash: WINAPI x86 stdcall; RotationYawPitchRoll ptr+3FLOAT (4 words), RotationY ptr+FLOAT(2), PerspectiveFovLH ptr+4FLOAT(5), Vec4Transform3pointers(3). Matrix64 bytes, vector4 16 bytes; pure CPU row-vector arithmetic, no shader/effect/capability change.",
+    "pose_oracle_source_sha256": "da63e284798101e1970e2fcc7c34a34875c6335eb730bf85e3e237bc5c99d5d7",
+    "vector3_projection": "Same verified SDK header: TransformCoord/Transform WINAPI three pointers; input Vector3 is12 bytes, Coord output12bytes with homogeneous division, Transform outputVector4 is16bytes. CatmullRom WINAPI five Vector3 pointers plus one32-bit FLOAT (6words), cubic parameter not clamped. Pure CPU arithmetic using shared vector/matrix helper.",
+    "vector3_oracle_source_sha256": "18377d6ca6258329b2011cb4c95d41ae93e094802826d6f79e529e765b6ee2bb"
+  },
+  "legacy_d3dx_effect": {
+    "source": "Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet package",
+    "scope": "D3DXCreateEffect and D3DXGetShaderOutputSemantics x86 __stdcall declarations only",
+    "headers": {
+      "d3dx9effect.h": "72d6665d54c425b8a99fe0716518b2711f7cece6a3b2f8e7c6fc307e0a3fae26",
+      "d3dx9shader.h": "235bf935a1381c68d0847cfb8d5422f33cdd92d33acee5a59befeef6afad78d4"
+    },
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreateeffect",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxgetshaderoutputsemantics"
+    ]
+  },
+  "legacy_eudc": {
+    "scope": "gdi32.dll!EnableEUDC only; no EUDC font-link exports are projected",
+    "source": "Microsoft Learn desktop and legacy EnableEUDC BOOL declaration, corroborated by Microsoft Windows SDK 10.0.26100.0 x86 gdi32.lib",
+    "sdk_library_sha256": "9455e9bd270bdfe2d159ae0750241c20c07e94b8962db91f18e24af0cf3ac30d",
+    "oracle_dll_sha256": "7c3cb17bc41a00e5167a82aef67d0da4a09e73e6deba9addcdc8b20a90b5186c",
+    "target": "x86 __stdcall, signed 32-bit BOOL input and return; SDK imports _EnableEUDC@4 / __imp__EnableEUDC@4",
+    "native_verification": "Installed Microsoft x86 gdi32.dll exports EnableEUDC; authored interpreter/JIT/Unicorn callers verify one stack word and BOOL return. Native EUDC session state is not modified by the fixture.",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/gdi/enableeudc",
+      "https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms901122(v=msdn.10)"
+    ]
+  },
+  "legacy_d3dx_matrix_stack": {
+    "source": "Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet d3dx9math.h lines 1314-1405",
+    "header_sha256": "27ac937a3eb64f9ed917a4265ac4e1f6817a94bd15ca7a5cc1eb63c2cb9ea1d9",
+    "scope": "D3DXCreateMatrixStack export only; pure CPU matrix stack, no shader or effect pipeline changes",
+    "target": "x86 WINAPI stdcall, HRESULT return, DWORD Flags and LPD3DXMATRIXSTACK* ppStack (two 32-bit stack words)",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatematrixstack",
+    "native_oracle_source_sha256": "fe6063286513cc9a440f4d8e16759a4f9abb282b55e27f6294ec16d358e9df60",
+    "native_verification": "Authored x86 probe against installed d3dx9_43.dll: initialized identity, successful base Pop preserves the base matrix, guest-written GetTop survives Push/Pop, world right multiplication and local left multiplication, alias square, normalized/nonunit and zero axis, yaw/pitch/roll and final Release. GetTop storage may change after stack operations; no capacity-address pattern is emulated."
+  },
+  "legacy_directinput": {
+    "source": "Microsoft Windows SDK 10.0.26100.0 um/dinput.h",
+    "header_sha256": "ff440b043bb853835e6bd3e641ee3bfd11b63fc08af7a935bab2983f2a52070a",
+    "scope": "DirectInputCreateA/W, complete IDirectInputA/W, IDirectInputDeviceA/W and IDirectInputDevice2A/W declarations only",
+    "target": "x86 WINAPI/STDMETHODCALLTYPE stdcall; HRESULT signed 32 bits, ULONG/DWORD and pointers each one 32-bit word; legacy factories have eight slots and base devices eighteen slots and Device2 twenty-seven slots",
+    "device2_source": "https://raw.githubusercontent.com/microsoft/win32metadata/main/generation/WinSDK/RecompiledIdlHeaders/um/dinput.h",
+    "device2_header_sha256": "d532789ae49c3bdecefa7c8a00a7561a6161453cfebace0805da73ff0c6cf3b8",
+    "layouts": "SDK DIDATAFORMAT is six 32-bit fields; DIOBJECTDATAFORMAT four; legacy DIMOUSESTATE is three LONG axes and four BYTE buttons",
+    "limitations": "Keyboard and mouse use the runtime's shared input provider; unsupported formats and properties fail explicitly. No host controller or native input device is opened."
+  },
+  "legacy_d3dx_texture_create": {
+    "source": "Microsoft Learn D3dx9tex.h declarations and authored native x86 probes against February 2006 d3dx9_29.dll and June 2010 d3dx9_43.dll",
+    "target": "WINAPI x86 stdcall; HRESULT return; D3DXCreateTexture eight 32-bit arguments, D3DXCheckTextureRequirements seven; UINT/DWORD unsigned and D3DFORMAT/D3DPOOL signed enums",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatetexture",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxchecktexturerequirements"
+    ],
+    "native_verification": "Authored hidden fixture, no sample input: 375 scalar observations of default dimensions, mip correction, optional pointers, usage/pool, mip descriptors, byte lock write/read, final Release and both SDK versions; native/interpreter/JIT/Unicorn agree. No new GPU capability or storage implementation."
+  },
+  "legacy_d3dx_math2": {
+    "source": "Microsoft Learn D3dx9math.h prototypes; same x86 WINAPI contracts in February 2006 and June 2010 SDK DLLs",
+    "target": "RotationX/Z: pointer output plus FLOAT angle, pointer return; Vec2Transform/Coord/Normal: three pointers, VECTOR4 output for homogeneous transform and VECTOR2 output otherwise",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixrotationx",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixrotationz",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec2transform",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec2transformcoord",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxvec2transformnormal"
+    ],
+    "native_verification": "Authored scalar fixture for both DLLs: 44 calls, 384 floating-point components; native/interpreter/JIT/Unicorn agree within 2e-6, pointer identity and sizes exact. Includes in-place Vec2 input/output, zero homogeneous W and NaN terms omitted by normal transformation. Existing verified SDK math declarations are also projected to the older DLL."
+  },
+  "legacy_d3dx_texture_memory": {
+    "source": "Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet d3dx9tex.h, image-info declaration lines319-322 and Ex texture lines1474-1489",
+    "header_sha256": "64dfa1f26d6df792f6cf261c79f737e6e5c7670787ba6abfe0f76aba348e9422",
+    "scope": "D3DXCreateTextureFromFileInMemoryEx and D3DXGetImageInfoFromFileInMemory only; texture resource loading, no shader/effect pipeline declaration changes",
+    "target": "x86 WINAPI stdcall, HRESULT return; Ex fifteen32-bit stack words, ImageInfo three; UINT/DWORD/D3DCOLOR unsigned, D3DFORMAT/D3DPOOL signed enum; D3DXIMAGE_INFO seven32-bit fields (28bytes), palette array pointer",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatetexturefromfileinmemoryex",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxgetimageinfofromfileinmemory"
+    ],
+    "native_oracle_source_sha256": "5757b812129f1c7bd916755b0cdd6ac80861cdd6c62c4324321c176c0018083a",
+    "native_verification": "Authored hidden Windows fixture with seven PNG/BMP images: 28 observations of 28-byte SourceInfo formats, NULL Info success, NONPOW2 identity versus DEFAULT expansion, NONE/LINEAR same-source pixels and resource release. Decoder and real guest tests cover bounded DDS DXT1/3/5, CPU and shared GPU storage readback, outputs and final ownership. No game image or host DLL bytes bundled."
+  },
+  "legacy_rtl_current_directory": {
+    "scope": "RtlSetCurrentDirectory_U and RtlGetCurrentDirectory_U only",
+    "source": "Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib import symbols, Wine primary RTL declarations, and authored Windows x86 oracle",
+    "stack": "SDK _RtlSetCurrentDirectory_U@4 (one descriptor pointer, NTSTATUS) and _RtlGetCurrentDirectory_U@8 (ULONG byte capacity, PWSTR output, ULONG byte result)",
+    "documentation": "https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/path.c",
+    "native_verification": "24 DWORDs cover Unicode directory, Win32 shared cwd, missing leaf/parent and non-directory NTSTATUS, short/equal/odd byte capacities, successful NUL write and unchanged LastError; no host paths or game data bundled"
+  },
+  "legacy_ldr_loader_lock": {
+    "scope": "LdrLockLoaderLock and LdrUnlockLoaderLock only; supported flags 0/TRY_ONLY, opaque guest cookies",
+    "source": "Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib @12/@8 and phnt primary declarations",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntldr.h",
+    "native_verification": "24 DWORDs cover recursion, acquisition dispositions, genuine two-thread contention, invalid flags/missing outputs, zero-cookie unlock and LastError; opaque host cookies are not compared or copied"
+  },
+  "rtl_counted_strings": {
+    "scope": "RtlEqualUnicodeString and RtlInitAnsiString",
+    "source": "Microsoft Learn WDM BOOLEAN declaration, SDK winternl.h ANSI initializer and SDK x86 ntdll.lib @12/@8",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlequalunicodestring",
+      "https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-rtlinitansistring"
+    ],
+    "native_verification": "24 DWORDs cover counted UTF-16 including embedded NUL and raw surrogate, invariant case, BOOLEAN low byte, ANSI borrowed buffer/null/empty descriptors, and unchanged LastError"
+  },
+  "ldr_get_procedure": {
+    "scope": "LdrGetProcedureAddress, four x86 stack words and signed NTSTATUS",
+    "source": "Microsoft Windows SDK 10.0.26100.0 x86 ntdll.lib @16, phnt primary declaration and authored x86 oracle",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntldr.h",
+    "native_verification": "18 DWORDs cover callable named address identity, counted suffix, name overriding ordinal, entry/ordinal missing status, output zeroing, invalid zero ordinal, RTL target identity and unchanged LastError; loader ownership and diagnostic path shared with GetProcAddress"
+  },
+  "create_process_internal_w": {
+    "scope": "kernel32.dll CreateProcessInternalW only, NULL input token; hNewToken is untouched",
+    "source": "Wine and ReactOS primary twelve-argument BOOL/WINAPI declarations, corroborated by actual Microsoft Windows x86 export through the authored native caller",
+    "documentation": [
+      "https://github.com/wine-mirror/wine/blob/master/dlls/kernelbase/process.c",
+      "https://github.com/reactos/reactos/blob/master/dll/win32/kernel32/client/proc.c"
+    ],
+    "native_verification": "16 DWORDs cover missing image/error/output zeroing, unchanged hNewToken on failure/success, genuine suspended authored child, process/thread publication, previous suspend count, wait/exit 37 and handle close; guest uses the shared CreateProcessW supervisor and independent process/VM owner"
+  },
+  "nt_get_context_thread": {
+    "scope": "NtGetContextThread, HANDLE plus in/out x86 CONTEXT pointer, signed NTSTATUS; suspended thread profile shared with Win32",
+    "source": "phnt primary ntpsapi.h declaration and authored Microsoft Windows x86 native caller",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntpsapi.h",
+    "native_verification": "authored suspended child: Win32/NT integer context identity, register changes, unrequested groups untouched, invalid handle/access/pointer statuses, unchanged LastError and child lifecycle"
+  },
+  "nt_remote_allocation": {
+    "scope": "NtAllocateVirtualMemory; six x86 stack words, signed NTSTATUS, current/remote process via the common VM owner",
+    "source": "Microsoft Learn ntifs declaration, SDK x86 import symbol and authored Microsoft Windows x86 caller",
+    "documentation": "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntallocatevirtualmemory",
+    "native_verification": "38 DWORDs: actual suspended child, rounded extent, Win32 query/read/write/free interop, conflicting reservation, invalid protection/flags/zero size/pointers, unchanged outputs/LastError; three executors additionally cover isolated VM and rollback when caller loses output mappings"
+  },
+  "nt_write_virtual_memory": {
+    "scope": "NtWriteVirtualMemory; five x86 words, signed NTSTATUS, SIZE_T count; permission-preserving remote writes through the shared process/VM owner",
+    "source": "phnt ntmmapi.h primary declaration and authored Microsoft Windows x86 differential",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntmmapi.h",
+    "native_verification": "36 DWORDs cover readable/writable remote data, PROCESS_VM_WRITE-only handle, protection and partial-copy status/count/unchanged bytes, null source/target, zero-size handle bypass, optional/inaccessible count outputs, unchanged LastError and child exit"
+  },
+  "nt_flush_instruction_cache": {
+    "scope": "NtFlushInstructionCache; three x86 stack words, signed NTSTATUS; emulated x86 instruction coherence through the shared mutation barrier",
+    "source": "phnt ntmmapi.h primary declaration and authored Microsoft Windows x86 oracle",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntmmapi.h",
+    "native_verification": "18 DWORDs: arbitrary/invalid/restricted handles and ranges accepted by native x86, unchanged LastError; authored routine executes 17, is patched through NtWriteVirtualMemory, then executes 29 on interpreter/JIT after flush. No game code or host protection patch is used."
+  },
+  "native_registry_open": {
+    "scope": "NtOpenKey and ZwOpenKey; one common private registry owner and no host registry access",
+    "source": "Microsoft Learn WDM ZwOpenKey declaration, SDK x86 ntdll.lib _NtOpenKey@12/_ZwOpenKey@12, and documented user-mode Nt/Zw equivalence",
+    "sdk_library_sha256": "167fdee306171ad6bcaadb9471c6dcbf3159dab9e36ff7cab40c44e1ed8cbed2",
+    "target": "x86 NTAPI stdcall, signed 32-bit NTSTATUS, PHANDLE/ACCESS_MASK/POBJECT_ATTRIBUTES; 24-byte OBJECT_ATTRIBUTES and 8-byte counted UNICODE_STRING",
+    "native_verification": "Authored read-only root probe covers absolute/case-default/empty-relative opens, missing leaf and parent, closed or invalid root, bad structure length and counted name, output zeroing versus preservation and unchanged LastError; no registry values, host SID, or game bytes are recorded",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwopenkey",
+      "https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes"
+    ]
+  },
+  "nt_set_context_thread": {
+    "scope": "NtSetContextThread, HANDLE and x86 CONTEXT pointer; two stack words and signed NTSTATUS, same stopped-process architecture owner as Win32/NT get",
+    "source": "phnt ntpsapi.h primary declaration and authored Microsoft Windows x86 caller",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntpsapi.h",
+    "native_verification": "30 DWORDs: actual suspended child, native get/set register changes read back by both NT and Win32, unrequested groups, restricted/closed handles and inaccessible pointer, unchanged LastError, original context restored and child exits 37"
+  },
+  "nt_resume_thread_implementation": {
+    "scope": "NtResumeThread frontend over the shared thread suspend count and process supervisor; reuse the supplemental master declaration",
+    "source": "phnt ntpsapi.h and authored Microsoft Windows x86 oracle",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntpsapi.h",
+    "native_verification": "20 DWORDs: invalid handle/output preserves state, actual old suspend count, NT/Win32 count interop, NULL output, completed valid thread reports zero without rescheduling, LastError unchanged, child exit 37"
+  },
+  "ldr_load_dll": {
+    "scope": "LdrLoadDll, four x86 stack words and signed NTSTATUS; default search with NULL or zero characteristics",
+    "source": "phnt ntldr.h primary declaration and authored Microsoft Windows x86 caller",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntldr.h",
+    "native_verification": "20 DWORDs: counted UTF-16 DLL name, missing DLL preserves output and LastError, actual DllMain LastError change and callable export, two genuine load references and final unload, failed initialization releases the image while preserving output"
+  },
+  "nt_read_virtual_memory_implementation": {
+    "scope": "NtReadVirtualMemory frontend; reuse the master supplemental declaration and common VM/process owner",
+    "source": "phnt ntmmapi.h and authored Microsoft Windows x86 oracle",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntmmapi.h",
+    "native_verification": "32 DWORDs cover real remote bytes, VM_READ-only handles, invalid handles/source/output and partial-copy atomic failure, zero-size handle bypass, optional/inaccessible count outputs, unchanged LastError and child exit 37"
+  },
+  "zero_fixup_image_loading": {
+    "scope": "common PE image rebase policy and LdrLoadDll/LoadLibrary conflict statuses; no new ABI declaration",
+    "source": "Microsoft PE specification and authored Microsoft Windows x86 zero-fixup DLL oracle",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/debug/pe-format",
+    "native_verification": "19 DWORDs: zero-entry or absent relocation directory loads at an alternate base with a callable export, explicit RELOCS_STRIPPED fails with STATUS_CONFLICTING_ADDRESSES / ERROR_INVALID_ADDRESS; native failure preserves output and LastError"
+  },
+  "rtl_heap_frontends": {
+    "scope": "RtlAllocateHeap and RtlFreeHeap only; three x86 words, PVOID/ULONG/SIZE_T and modern LOGICAL return",
+    "source": "Microsoft Learn ntifs declarations, SDK 10.0.26100.0 x86 ntdll.lib @12 symbols and authored Microsoft Windows x86 caller",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlallocateheap",
+      "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlfreeheap"
+    ],
+    "native_verification": "24 DWORDs: genuine process/custom heap owners, zero bytes, alignment and requested sizes, NT/Win32 cross-free, full LOGICAL return and NULL free, zero-size block, overflow failure sets ERROR_NOT_ENOUGH_MEMORY while successful calls preserve LastError"
+  },
+  "legacy_ansi_string_alias": {
+    "scope": "kernel32.dll lstrcpy only; project the complete pinned lstrcpyA declaration and share its implementation and PE export address",
+    "source": "Microsoft Learn ANSI declaration, SDK 10.0.26100.0 x86 kernel32.lib _lstrcpy@8 and authored Microsoft Windows x86 caller",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-lstrcpya",
+    "native_verification": "eight DWORDs: static import equals dynamic legacy and ANSI addresses, original destination returned, ANSI bytes and NUL copied with canary intact, LastError unchanged and callable address belongs to the actual Kernel32 PE image"
+  },
+  "nt_delay_execution": {
+    "scope": "NtDelayExecution; two x86 stack words, byte BOOLEAN and signed 64-bit 100 ns interval, NTSTATUS",
+    "source": "phnt ntexapi.h primary declaration, Microsoft WDM delay contract and authored Microsoft Windows x86 caller",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntexapi.h",
+    "interval_documentation": "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-kedelayexecutionthread",
+    "native_verification": "18 DWORDs: bad/unaligned pointers, zero yield, expired and future absolute time, actual relative wait permits worker progress and exit 37, four-byte aligned interval and unchanged LastError"
+  },
+  "rtl_heap_lock": {
+    "scope": "RtlLockHeap and RtlUnlockHeap only; one x86 HANDLE stack word and BOOLEAN return (AL)",
+    "source": "phnt ntrtl.h primary declarations and SDK 10.0.26100.0 x86 ntdll.lib _RtlLockHeap@4 / _RtlUnlockHeap@4 symbols",
+    "documentation": [
+      "https://github.com/winsiderss/phnt/blob/master/ntrtl.h",
+      "https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heaplock"
+    ],
+    "native_verification": "Authored x86 heap-lock fixture checks valid BOOLEAN return, recursion, native/Win32 interop, serialized allocation waiting and NO_SERIALIZE behavior."
+  },
+  "nt_terminate_process": {
+    "scope": "NtTerminateProcess and ZwTerminateProcess; two x86 words, HANDLE and signed NTSTATUS, NTSTATUS return",
+    "source": "Microsoft ntddk declaration, SDK 10.0.26100.0 x86 ntdll.lib @8 symbols and authored Windows x86 caller",
+    "documentation": "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-zwterminateprocess",
+    "native_verification": "55 DWORDs: invalid/type-mismatched/restricted handles, real remote termination and repeated status, own real/pseudo handle nonreturn, NULL returns while terminating peers and reporting a latched exit status without signaling process completion, subsequent final exit retains the first code, LastError preserved The last thread retains its own later exit code independently of the latched process status."
+  },
+  "nt_thread_open": {
+    "scope": "NtOpenThread and ZwOpenThread; four x86 words: PHANDLE, ACCESS_MASK, OBJECT_ATTRIBUTES pointer and CLIENT_ID pointer; signed NTSTATUS",
+    "source": "Microsoft NtOpenThread declaration, SDK x86 object/client layout and ntdll.lib @16 symbols, authored native x86 oracle",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/devnotes/ntopenthread",
+    "native_verification": "158 scalar outcomes: actual current, suspended-child and still-referenced exited thread ownership; CID and object attributes, rights/generic mapping, output validation/clearing, inherited flag, invalid handles, Resume versus Suspend access and unchanged NT LastError"
+  },
+  "ldr_shutdown_process": {
+    "scope": "LdrShutdownProcess; zero x86 stack arguments and void return",
+    "source": "phnt ntldr.h primary declaration and authored native x86 DLL/FLS shutdown fixture",
+    "documentation": "https://github.com/winsiderss/phnt/blob/master/ntldr.h",
+    "native_verification": "Authored native caller observes one-time DLL process detach with non-NULL reserved, current-thread FLS cleanup, surviving peer thread, retained module mapping and returning repeated shutdown."
+  },
+  "nt_query_virtual_memory_alias": {
+    "scope": "ZwQueryVirtualMemory only; preserve the complete existing NtQueryVirtualMemory x86 declaration, six stack words and signed NTSTATUS",
+    "source": "Microsoft ntifs.h ZwQueryVirtualMemory declaration and existing scoped Nt signature",
+    "documentation": "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-zwqueryvirtualmemory",
+    "verification_boundary": "Authored host WoW64 probes are a comparison reference; user output marshaling differences do not define the virtual native x86 pointer contract."
+  },
+  "legacy_d3dx_surface_save": {
+    "source": "Microsoft Learn D3dx9tex.h declarations",
+    "scope": "D3DXSaveSurfaceToFileInMemory and D3DXSaveSurfaceToFileW only",
+    "target": "x86 WINAPI stdcall, HRESULT return, five stack words; signed image format enum and pointer arguments, Unicode filename for the W export",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxsavesurfacetofileinmemory",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxsavesurfacetofile"
+    ],
+    "verification": "Runtime signature audit and repository-authored D3DX surface save fixtures"
+  },
+  "native_write_file": {
+    "scope": "ntdll.dll!NtWriteFile and ZwWriteFile, synchronous file writes over the shared VFS file object",
+    "source": "Microsoft Learn wdm.h ZwWriteFile declaration",
+    "target": "x86 NTAPI (__stdcall), NTSTATUS and nine 32-bit arguments; same pointer and handle ABI as NtReadFile",
+    "documentation": "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwwritefile"
+  },
+  "legacy_d3dx_sprite": {
+    "source": "Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet package",
+    "url": "https://www.nuget.org/packages/Microsoft.DXSDK.D3DX/9.29.952.8",
+    "package_sha256": "ead0906ae8a26c18a7525da7490127a2110f7c58f18293738283e30e97c6ea4b",
+    "headers": {
+      "d3dx9core.h": "7e360611940e9520c9dd983dbe9e48a78df8b723d95de1a57a63580de52a0207",
+      "d3dx9math.h": "27ac937a3eb64f9ed917a4265ac4e1f6817a94bd15ca7a5cc1eb63c2cb9ea1d9"
+    },
+    "scope": "D3DXCreateSprite and D3DXMatrixTransformation2D only",
+    "target": "x86 WINAPI stdcall; CreateSprite two pointer words with HRESULT return; Transformation2D seven words (five pointers, two FLOAT) with D3DXMATRIX* return",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatesprite",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixtransformation2d"
+    ]
+  },
+  "mciwnd": {
+    "scope": "MCIWndCreateA/W and MCIWndRegisterClass; MCIWnd macros use USER messages",
+    "source": "Microsoft Learn and Microsoft Win32Metadata RecompiledIdlHeaders/um/Vfw.h",
+    "declarations": [
+      "HWND VFWAPIV MCIWndCreateA(HWND hwndParent, HINSTANCE hInstance, DWORD dwStyle, LPCSTR szFile);",
+      "HWND VFWAPIV MCIWndCreateW(HWND hwndParent, HINSTANCE hInstance, DWORD dwStyle, LPCWSTR szFile);",
+      "BOOL VFWAPIV MCIWndRegisterClass(void);"
+    ],
+    "calling_convention": "VFWAPIV is WINAPIV (__cdecl on x86); Create has four 32-bit arguments; RegisterClass has none",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-mciwndcreatea",
+      "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-mciwndcreatew",
+      "https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-mciwndregisterclass",
+      "https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/Vfw.h"
+    ]
+  },
+  "equal_guid": {
+    "scope": "ole32.dll!IsEqualGUID only; the pinned WinMD omits the exported macro helper",
+    "source": "Microsoft Windows SDK 10.0.26100.1 x86 Ole32.Lib and the pinned Microsoft guiddef.h declarations",
+    "header_url": "https://raw.githubusercontent.com/microsoft/win32metadata/2f767671802301cf043c717d66bf004ed7863487/generation/WinSDK/RecompiledIdlHeaders/shared/guiddef.h",
+    "header_sha256": "7b0ff3b03ace4b2b26f2765ff7b68a925242ee13f678672491c4b347b0dcbff6",
+    "sdk_package": "Microsoft.Windows.SDK.CPP.x86 10.0.26100.1; c/um/x86/Ole32.Lib",
+    "sdk_library_sha256": "fe24373081cef2457627c82307ae7ac785e1f1907e8cb6a641d174b5f1161bca",
+    "target": "SDK import symbols _IsEqualGUID@8 and __imp__IsEqualGUID@8 establish x86 stdcall with two GUID pointers and a BOOL result",
+    "documentation": "https://learn.microsoft.com/en-us/windows/win32/api/guiddef/nf-guiddef-isequalguid"
+  },
+  "legacy_d3dx_graphics_helpers": {
+    "source": "Microsoft.DXSDK.D3DX 9.29.952.8 official NuGet package",
+    "url": "https://www.nuget.org/packages/Microsoft.DXSDK.D3DX/9.29.952.8",
+    "headers_sha256": {
+      "d3dx9core.h": "7e360611940e9520c9dd983dbe9e48a78df8b723d95de1a57a63580de52a0207",
+      "d3dx9shape.h": "481ce5fc79bba00750dce857e6d0507cb0b7b82013bcea1728b1abfdc5fe9a7b",
+      "d3dx9tex.h": "64dfa1f26d6df792f6cf261c79f737e6e5c7670787ba6abfe0f76aba348e9422",
+      "d3dx9mesh.h": "9430487b9a0f6cbbb6839e27811bb70bbcd2d958666fc75c8da9d20ccc60bc41"
+    },
+    "scope": "D3DXCreateLine, D3DXCreateSphere, D3DXCreateTextureFromFileInMemory and D3DXLoadMeshFromXInMemory in d3dx9_43.dll only",
+    "target": "x86 WINAPI stdcall, HRESULT returns; two, six, four and nine stack words respectively; Sphere Radius is FLOAT, not an integer word",
+    "documentation": [
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreateline",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatesphere",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxcreatetexturefromfileinmemory",
+      "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxloadmeshfromxinmemory"
+    ]
+  },
+  "direct3d7": {
+    "source": "Microsoft Windows SDK 10.0.26100.0",
+    "headers": {
+      "um/d3d.h": "84f8dae461136bd7cbcb37df522f1fb6f1b74b60e0c8cd2f9becf0c948f0db01",
+      "um/d3dtypes.h": "cc696006ec4e103ea4abb7a2d89ea70bc999157a55095ce462b382bd77b6d8f6",
+      "um/d3dcaps.h": "c0b1644b596f825382fe922e4887624597b0104da9f7ba4c9abae89cb0bb4edb"
+    },
+    "generator": "tools/abi/generate_d3d7.py"
+  },
+  "direct3d8": {
+    "source": "mingw-w64 14.0.0, i686-w64-mingw32/include; the Windows SDK no longer ships d3d8.h",
+    "headers": {
+      "d3d8.h": "e93563a03f30a83dae6afe20ad0061558f6a56fe7d101b3d883749b47d1edeef"
+    },
+    "declaration": "IDirect3D8 * WINAPI Direct3DCreate8(UINT SDKVersion); one stdcall stack word, in sdk-input.tsv",
+    "generator": "tools/abi/generate_d3d8.py"
+  },
+  "graphics_layout_probe": {
+    "source": "Microsoft Windows SDK 10.0.26100.0",
+    "header": "um/d3d11.h",
+    "sha256": "65964c91b641d5fc93d68796183318a9ebe493e41502f61fc26fbbf34e9d3ead"
+  }
+}

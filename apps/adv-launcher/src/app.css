@@ -1,0 +1,298 @@
+/* The desktop rail and phone dock share the same inset and corner centers. */
+:root .nav-capsule {
+  box-sizing: border-box;
+  display: flex;
+  padding: var(--nav-inset);
+  gap: 4px;
+  border: 0;
+  border-radius: calc(var(--nav-radius) + var(--nav-inset));
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
+}
+.nav-capsule .nav {
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+  height: var(--nav-height, clamp(46px, 7.6vh, 54px));
+  border-radius: var(--nav-radius);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+:root .nav-capsule .nav.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent-fill) 55%, transparent);
+}
+:root .nav-capsule .nav.on .n { color: inherit; }
+/* Shared surfaces for library details, statistics and settings. */
+.cover-wash {
+  --tint: oklch(.89 .06 var(--cover-hue, var(--hue)));
+  background-color: var(--panel);
+  background-image: linear-gradient(var(--tint), var(--panel) var(--fade-end, 72%));
+}
+:root[data-theme="dark"] .cover-wash { --tint: oklch(.32 .065 var(--cover-hue, var(--hue))); }
+:root[data-panels="cards"] .theme-panel,
+:root[data-layout="floating"][data-screen="library"] .theme-panel {
+  background-color: var(--panel);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--shadow);
+}
+/* The main action takes the space left by the three icon buttons. */
+.game-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  container-type: inline-size;
+}
+.game-actions > .primary {
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+  padding-inline: 6px;
+  text-align: center;
+  line-height: 1.15;
+}
+.game-actions > .primary span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.game-actions .ghost { flex: none; }
+.game-actions .ghost.fav.on { color: var(--accent); }
+:root[data-layout="floating"] .game-actions :is(.primary, .ghost) {
+  height: clamp(44px, 14cqw, 48px);
+  border-radius: 99px;
+}
+:root[data-layout="floating"] .game-actions .ghost { width: clamp(44px, 14cqw, 48px); }
+:root[data-layout="floating"] .game-actions > .primary { font-size: clamp(14px, 5cqw, 15px); }
+.game-actions:not(:lang(zh)) { gap: 6px; }
+@container (max-width: 268px) {
+  .game-actions > .primary:not(:lang(zh)) { padding-inline: 4px; }
+  .game-actions > .primary:not(:lang(zh)) span { font-size: 12px; }
+}
+@container (max-width: 284px) {
+  .game-actions > .primary:not(:lang(zh)) svg { display: none; }
+  .game-actions > .primary span { font-size: 13px; }
+}
+/* Shared by settings, subpages and per-game sheets. */
+:root[data-panels="cards"] .settings-groups .sec {
+  box-sizing: border-box;
+  min-width: 0;
+  background: var(--panel);
+  padding: var(--section-padding);
+  border-radius: min(30px, var(--panel-radius));
+  box-shadow: var(--shadow);
+}
+:root[data-panels="cards"] .settings-groups .sec h2 {
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+:root[data-panels="cards"] .settings-groups .sec .row { border-bottom: none; }
+:root[data-panels="cards"][data-device="phone"] :is(.theme-panel, .sec) { --panel-radius: 30px; }
+:root[data-panels="cards"] :is(.theme-panel, .sec, .sheet) .primary:not(:disabled, [aria-disabled="true"]),
+:root[data-layout="floating"][data-screen="library"] .theme-panel .primary:not(:disabled, [aria-disabled="true"]),
+:root[data-menu="cards"] .floatingMenu .primary:not(:disabled, [aria-disabled="true"]) {
+  box-shadow: var(--button-shadow);
+}
+:root[data-panels="cards"][data-device="phone"] :is(.page-title, .page-back) {
+  background: var(--panel);
+  border-radius: 99px;
+  box-shadow: var(--shadow);
+}
+:root[data-panels="cards"][data-device="phone"] .page-title {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 20px;
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+
+/* Phone safe areas; `?phone` in a desktop browser simulates a notched phone. */
+:root { --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px); }
+:root[data-simulated] { --safe-top: 44px; --safe-bottom: 34px; }
+
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  background: var(--bg);
+  color: var(--fg);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The in-game overlay sits over the native game view: nothing may paint the page. */
+:root[data-screen="game"], :root[data-screen="game"] body { background: transparent; }
+#app { height: 100%; }
+[lang="ja"] { font-family: var(--font-ja); }
+button, input, select, textarea { font: inherit; color: inherit; }
+input, textarea { user-select: text; -webkit-user-select: text; }
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.scroll { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+
+.nav { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--fg2); cursor: pointer; transition: background-color 0.18s ease, color 0.18s ease; }
+.nav:hover { background: var(--hover); }
+.nav.on { background: var(--sel); color: var(--fg); font-weight: 500; }
+.nav:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nav .n { margin-left: auto; font-size: 12px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.navlabel { font-size: 11px; font-weight: 500; color: var(--fg3); padding: 16px 10px 6px; letter-spacing: 0.04em; }
+
+.icon-btn { all: unset; box-sizing: border-box; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 7px; color: var(--fg2); cursor: pointer; }
+.icon-btn:hover { background: var(--hover); color: var(--fg); }
+.icon-btn:focus-visible { outline: 2px solid var(--accent); }
+
+.field { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; background: var(--field); color: var(--fg3); box-sizing: border-box; }
+.field input { all: unset; flex: 1; min-width: 0; font-size: 13px; color: var(--fg); }
+.field input::placeholder { color: var(--fg3); }
+.field.input-wrap { height: 40px; padding: 0 12px; border-radius: 10px; }
+.field.input-wrap:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field.input-wrap input { font-size: 14px; }
+
+.pill { all: unset; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--fg2); cursor: pointer; }
+.pill:hover { background: var(--hover); }
+.pill:focus-visible { outline: 2px solid var(--accent); }
+
+/* Touch in the sidebar layout (a tablet or an unfolded phone): the desktop
+   controls grow to finger-sized targets. */
+:root[data-touch][data-device="desktop"] .icon-btn { width: 44px; height: 44px; }
+:root[data-touch][data-device="desktop"] :is(.field, .pill) { height: 40px; }
+:root[data-touch][data-device="desktop"] .field input { font-size: 15px; }
+/* Immersive's actions are labeled rows that ImmersiveLibrary.svelte sizes: a
+   fixed width would wrap each label one character per line. */
+:root[data-touch][data-device="desktop"] :is(.primary, .secondary):where(:not(.immersive > *)) { height: 44px; border-radius: 22px; }
+:root[data-touch][data-device="desktop"] .ghost:where(:not(.immersive > *)) { width: 44px; height: 44px; border-radius: 22px; }
+:root[data-touch][data-device="desktop"] .immersive > .ghost { min-height: 44px; }
+:root[data-touch][data-device="desktop"] .quiet { padding: 10px 12px; font-size: 15px; }
+
+.primary { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 18px; border-radius: 19px; background: var(--accent-fill); color: var(--on-accent); font-size: 14px; font-weight: 500; cursor: pointer; }
+.primary:hover { filter: brightness(1.08); }
+.primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary[aria-disabled="true"], .primary:disabled { background: var(--field); color: var(--fg3); cursor: default; filter: none; }
+.secondary { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 18px; border-radius: 19px; background: var(--field); color: var(--fg); font-size: 14px; cursor: pointer; }
+.secondary:hover { background: var(--sel); }
+.secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ghost { all: unset; box-sizing: border-box; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 19px; background: var(--field); color: var(--fg2); cursor: pointer; }
+.ghost:hover { color: var(--fg); }
+.ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.quiet { all: unset; padding: 6px 8px; border-radius: 7px; font-size: 13px; color: var(--fg2); cursor: pointer; }
+.quiet:hover { background: var(--hover); color: var(--fg); }
+.quiet:focus-visible { outline: 2px solid var(--accent); }
+.link { all: unset; color: var(--fg2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; cursor: pointer; }
+.link:hover { color: var(--fg); }
+
+.notice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--field); font-size: 13px; line-height: 18px; }
+.notice > svg { flex: 0 0 auto; margin-top: 1px; color: var(--fg2); }
+.mono { font-family: var(--font-mono); font-size: 12px; color: var(--fg3); word-break: break-all; }
+
+/* Press feedback, as native controls give it: the highlight comes at once and
+   eases away. Raised specificity outranks the `all: unset` of row buttons. */
+:root { -webkit-tap-highlight-color: transparent; }
+:root button {
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.16s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root button:not(:disabled, .card, .sticker, .picture, .scrim, .shade):active {
+  opacity: 0.6;
+  transition-duration: 0s;
+}
+:root :is(.primary, .secondary, .ghost, .icon-btn):not(:disabled):active {
+  transform: scale(0.96);
+}
+
+/* Screen changes (nav.svelte.ts). The desktop sidebar stays; its page
+   crossfades and settles. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.18s;
+}
+::view-transition-old(page) {
+  animation: 0.12s ease both vt-out;
+}
+::view-transition-new(page) {
+  animation: 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both vt-rise;
+}
+/* iOS: a push slides the new screen over a dimmed, parallaxed old one.
+   Dim with compositor-only opacity over a black transition backdrop instead of
+   `filter: brightness(...)`, which forces per-frame offscreen filtering of the
+   live `::view-transition-new(root)` tree in WKWebView. */
+:root[data-platform="ios"]:is([data-motion="forward"], [data-motion="back"])::view-transition-group(root) {
+  background: #000;
+}
+:root[data-platform="ios"][data-motion="forward"]::view-transition-new(root) {
+  animation: 0.36s cubic-bezier(0.2, 0.9, 0.25, 1) both vt-push-in;
+}
+:root[data-platform="ios"][data-motion="forward"]::view-transition-old(root) {
+  animation: 0.36s cubic-bezier(0.2, 0.9, 0.25, 1) both vt-push-out;
+}
+:root[data-platform="ios"][data-motion="back"]::view-transition-new(root) {
+  animation: 0.34s cubic-bezier(0.2, 0.9, 0.25, 1) both vt-pop-in;
+}
+:root[data-platform="ios"][data-motion="back"]::view-transition-old(root) {
+  z-index: 1;
+  animation: 0.34s cubic-bezier(0.2, 0.9, 0.25, 1) both vt-pop-out;
+}
+/* Android: Material's shared X axis. */
+:root[data-platform="android"][data-motion="forward"]::view-transition-new(root) {
+  animation: 0.3s cubic-bezier(0.2, 0, 0, 1) both vt-axis-in;
+}
+:root[data-platform="android"][data-motion="forward"]::view-transition-old(root) {
+  animation: 0.3s cubic-bezier(0.2, 0, 0, 1) both vt-axis-out;
+}
+:root[data-platform="android"][data-motion="back"]::view-transition-new(root) {
+  animation: 0.3s cubic-bezier(0.2, 0, 0, 1) both vt-axis-in-back;
+}
+:root[data-platform="android"][data-motion="back"]::view-transition-old(root) {
+  animation: 0.3s cubic-bezier(0.2, 0, 0, 1) both vt-axis-out-back;
+}
+:root[data-motion]::view-transition-old(root),
+:root[data-motion]::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
+@keyframes vt-out { to { opacity: 0; } }
+@keyframes vt-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes vt-push-in { from { transform: translateX(100%); } }
+@keyframes vt-push-out { to { transform: translateX(-30%); opacity: 0.82; } }
+@keyframes vt-pop-in { from { transform: translateX(-30%); opacity: 0.82; } }
+@keyframes vt-pop-out { to { transform: translateX(100%); } }
+@keyframes vt-axis-in { from { opacity: 0; transform: translateX(30px); } 40% { opacity: 0; } }
+@keyframes vt-axis-out { to { opacity: 0; transform: translateX(-30px); } 40% { opacity: 0; } }
+@keyframes vt-axis-in-back { from { opacity: 0; transform: translateX(-30px); } 40% { opacity: 0; } }
+@keyframes vt-axis-out-back { to { opacity: 0; transform: translateX(30px); } 40% { opacity: 0; } }
+@keyframes vt-in { from { opacity: 0; } }
+/* Controller focus ring: shown only while navigating with a gamepad so mouse
+   and touch keep a quiet look, and reliable in WKWebView where programmatic
+   focus does not match :focus-visible. */
+:root[data-input="pad"] :is(button, a, input, select, textarea, [tabindex]):focus {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+}
+:root[data-input="pad"] :is(.nav, .si, .mi, .item, .map-row, .qrow, .card):focus {
+  outline: 2.5px solid var(--accent);
+  outline-offset: -2px;
+}
+:root[data-input="pad"] :is(.pill, .cp, .slider, .field):has(:focus) {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+:root[data-input="pad"] :is(.pill, .cp, .slider, .field) :focus {
+  outline: none;
+}
+
+/* Reduced motion: screens only crossfade. */
+@media (prefers-reduced-motion: reduce) {
+  :root button:not(:disabled):active { transform: none; }
+  ::view-transition-group(*) { animation: none !important; }
+  ::view-transition-old(*) { animation: 0.15s ease both vt-out !important; }
+  ::view-transition-new(*) { animation: 0.15s ease both vt-in !important; }
+}

@@ -1,0 +1,383 @@
+<script lang="ts">
+  import { libraryOnly } from "../lib/bridge";
+  import { MediaQuery } from "svelte/reactivity";
+  import { fly } from "svelte/transition";
+  import { t } from "../lib/i18n.svelte";
+  import Icon from "./Icon.svelte";
+  import { library } from "../lib/library.svelte";
+  import { gameStorage, removeConfirmText, type GameCopy, type RemovableCopy } from "../lib/game-storage.svelte";
+  import { nav } from "../lib/nav.svelte";
+  import { canReveal, reveal, revealLabel } from "../lib/reveal";
+  import type { Game } from "../lib/types";
+
+  // The "更多操作" menu of the manage screen's detail panel, also used as the
+  // desktop card context menu when `position` is given.
+  interface Props {
+    game: Game;
+    onclose: () => void;
+    /** The dialogs open from the page, so the menu can close under them. */
+    onvndb: () => void;
+    oncover: () => void;
+    onrename: () => void;
+    onremove: (copy: GameCopy | null) => Promise<void> | void;
+    /** Fixed viewport anchor for a card right-click menu. */
+    position?: { x: number; y: number } | null;
+    /** When provided, prepends launch / favorite / settings / reveal actions. */
+    canLaunch?: boolean;
+    onlaunch?: () => void;
+    onsettings?: () => void;
+  }
+
+  let {
+    game,
+    onclose,
+    onvndb,
+    oncover,
+    onrename,
+    onremove,
+    position = null,
+    canLaunch = false,
+    onlaunch,
+    onsettings,
+  }: Props = $props();
+
+  const reduced = new MediaQuery("(prefers-reduced-motion: reduce)");
+  let confirming = $state(false);
+  let copyInfo = $state<RemovableCopy | null>(null);
+  let deleteCopy = $state(false);
+  let removing = $state(false);
+  let removeError = $state("");
+  const prompt = $derived(removeConfirmText(copyInfo, deleteCopy));
+  let menu = $state<HTMLElement>();
+
+  $effect(() => {
+    if (!confirming) return;
+    let active = true;
+    deleteCopy = false;
+    removeError = "";
+    copyInfo = null;
+    void gameStorage.removableCopy(game.id).then((info) => {
+      if (active) copyInfo = info;
+    });
+    return () => { active = false; };
+  });
+
+  async function removeConfirmed() {
+    if (removing) return;
+    removing = true;
+    removeError = "";
+    try {
+      await onremove(prompt.targetCopy);
+    } catch (error) {
+      removeError = String(error);
+    } finally {
+      removing = false;
+    }
+  }
+
+  function items(): HTMLElement[] {
+    return menu ? Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')) : [];
+  }
+
+  // Focus moves into the menu (or its confirm step) as it opens; arrow keys reach the items.
+  let placed = $state<{ left: number; top: number } | null>(null);
+  $effect(() => {
+    void confirming;
+    menu?.focus();
+    if (!position || !menu) {
+      placed = null;
+      return;
+    }
+    const pad = 10;
+    const w = menu.offsetWidth || 256;
+    const h = menu.offsetHeight || 300;
+    const left = Math.max(pad, Math.min(position.x, window.innerWidth - w - pad));
+    const top = Math.max(pad, Math.min(position.y, window.innerHeight - h - pad));
+    placed = { left, top };
+  });
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (removing) return;
+      if (confirming) confirming = false;
+      else onclose();
+      return;
+    }
+    const list = items();
+    if (!list.length) return;
+    const i = list.indexOf(e.target as HTMLElement);
+    let n = -1;
+    if (e.key === "ArrowDown") n = (i + 1) % list.length;
+    else if (e.key === "ArrowUp") n = (i - 1 + list.length) % list.length;
+    else if (e.key === "Home") n = 0;
+    else if (e.key === "End") n = list.length - 1;
+    if (n >= 0) {
+      e.preventDefault();
+      list[n]?.focus();
+    }
+  }
+
+  function go(run: () => void) {
+    onclose();
+    run();
+  }
+
+  $effect(() =>
+    nav.onBack(() => {
+      if (removing) return true;
+      if (confirming) confirming = false;
+      else onclose();
+      return true;
+    }),
+  );
+</script>
+
+
+
+<div
+  class="menu"
+  class:fixed={position !== null}
+  style={position ? `left: ${placed?.left ?? position.x}px; top: ${placed?.top ?? position.y}px` : undefined}
+  role="menu"
+  aria-label={t("更多操作")}
+  tabindex="-1"
+  bind:this={menu}
+  {onkeydown}
+  transition:fly={{ y: -4, duration: reduced.current ? 0 : 140 }}
+>
+  {#if !confirming}
+    {#if onlaunch}
+      {#if !libraryOnly}
+        <button class="mi" role="menuitem" disabled={!canLaunch} onclick={() => go(onlaunch)}>
+          <span class="ic"><Icon name="play" size={14} /></span>
+          <span>{game.lastPlayed === null ? t("开始游戏") : t("继续游戏")}</span>
+        </button>
+      {/if}
+      <button class="mi" role="menuitemcheckbox" aria-checked={game.favorite} onclick={() => void library.toggleFavorite(game.id)}>
+        <span class="ic">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill={game.favorite ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.7 3.6 3.9.5-2.9 2.7.7 3.9L8 11l-3.4 1.9.7-3.9L2.4 6.3l3.9-.5z"></path></svg>
+        </span>
+        <span>{t("收藏")}</span>
+        <span class="r ck" class:on={game.favorite}><Icon name="check" stroke={1.8} /></span>
+      </button>
+      {#if onsettings}
+        <button class="mi" role="menuitem" onclick={() => go(onsettings)}>
+          <span class="ic"><Icon name="sliders" size={15} /></span>
+          <span>{t("此游戏的设置")}</span>
+        </button>
+      {/if}
+      {#if canReveal(game.path)}
+        <button class="mi" role="menuitem" disabled={!canLaunch} onclick={() => go(() => reveal(game.path))}>
+          <span class="ic"><Icon name="folder" size={15} /></span>
+          <span>{t(revealLabel())}</span>
+        </button>
+      {/if}
+      <div class="sep" role="separator"></div>
+    {/if}
+    <button class="mi" role="menuitem" aria-haspopup="dialog" onclick={oncover}>
+      <span class="ic"><Icon name="image" size={15} /></span>
+      <span>{t("更换封面")}</span>
+    </button>
+    <button class="mi" role="menuitem" aria-haspopup="dialog" onclick={onvndb}>
+      <span class="ic vndb-tag" aria-hidden="true">VN</span>
+      <span>VNDB {t("搜索／关联资料…")}</span>
+    </button>
+    <button class="mi" role="menuitem" aria-haspopup="dialog" onclick={onrename}>
+      <svg class="ic" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M10.6 2.6l2.8 2.8-7.7 7.7-3.4.6.6-3.4z"></path></svg>
+      <span>{t("编辑标题…")}</span>
+    </button>
+    <button class="mi" role="menuitemcheckbox" aria-checked={game.nsfw} onclick={() => void library.toggleNsfw(game.id)}>
+      <span class="ic"><Icon name="eye-off" /></span>
+      <span>{t("隐藏封面")}</span>
+      <span class="r ck" class:on={game.nsfw}><Icon name="check" stroke={1.8} /></span>
+    </button>
+    <button class="mi" role="menuitem" onclick={() => go(() => { library.focus = game.id; nav.go({ name: "report", gameId: game.id }); })}>
+      <svg class="ic" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 14V2.5M3.5 3h8.2l-1.7 3 1.7 3H3.5"></path></svg>
+      <span>{t("报告问题…")}</span>
+    </button>
+    <div class="sep" role="separator"></div>
+    <button class="mi danger" role="menuitem" onclick={() => (confirming = true)}>
+      <svg class="ic" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6.3 4.5V3h3.4v1.5M4 4.5l.6 8.6a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9L12 4.5"></path></svg>
+      <span>{t("从游戏库移除")}</span>
+    </button>
+  {:else}
+    <div style="padding: 8px 10px 4px">
+      <div style="font-size: 13px; font-weight: 500">{t("从游戏库移除？")}</div>
+      <div style="margin-top: 3px; font-size: 12px; color: var(--fg3)">{prompt.subtitle}</div>
+    </div>
+    {#if prompt.canDeleteCopy}
+      <label class="mcopy">
+        <input type="checkbox" bind:checked={deleteCopy} disabled={removing} />
+        <span>{t("同时删除内部副本（含存档，不可撤销）")}</span>
+      </label>
+    {/if}
+    {#if removeError}<div class="merr" role="alert">{removeError}</div>{/if}
+    <div style="display: flex; justify-content: flex-end; gap: 6px; padding: 8px 4px 4px">
+      <button class="mbtn" role="menuitem" disabled={removing} onclick={() => (confirming = false)}>{t("取消")}</button>
+      <button class="mbtn danger" role="menuitem" disabled={removing} onclick={() => void removeConfirmed()}>{prompt.action}</button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 6;
+    width: 256px;
+    box-sizing: border-box;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--pop);
+    box-shadow: 0 0 0 1px var(--line), 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.06);
+    display: flex;
+    flex-direction: column;
+    outline: none;
+  }
+  :global([data-layout="floating"]) .menu {
+    background: var(--panel);
+    border-radius: 24px;
+    padding: 10px;
+    max-height: calc(100vh - 28px);
+    overflow-y: auto;
+    box-shadow: var(--shadow);
+  }
+  :global([data-layout="floating"]) .menu:not(.fixed) {
+    top: auto;
+    bottom: calc(100% + 10px);
+    right: 0;
+  }
+  .menu.fixed {
+    position: fixed;
+    right: auto;
+    z-index: 40;
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .mi {
+    all: unset;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 33px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: var(--fg);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mi .ic {
+    flex: 0 0 auto;
+    width: 16px;
+    display: grid;
+    place-items: center;
+    color: var(--fg2);
+  }
+  .vndb-tag {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    padding: 2px 0;
+    border-radius: 3px;
+    border: 1.2px solid currentColor;
+  }
+  .mi:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .mi:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+  .mi:focus-visible {
+    background: var(--hover);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .mi .r {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+  }
+  .mi.danger {
+    color: var(--danger);
+  }
+  .ck {
+    color: var(--accent);
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+  .ck.on {
+    opacity: 1;
+  }
+  .sep {
+    height: 1px;
+    background: var(--line);
+    margin: 5px 4px;
+  }
+  .mbtn {
+    all: unset;
+    box-sizing: border-box;
+    height: 30px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    border-radius: 15px;
+    font-size: 13px;
+    cursor: pointer;
+    color: var(--fg2);
+  }
+  .mbtn:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .mbtn.danger {
+    background: var(--field);
+    color: var(--danger);
+    font-weight: 500;
+  }
+  .mbtn.danger:hover {
+    background: var(--sel);
+  }
+  .mbtn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .mcopy {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    margin: 6px 10px 2px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--fg2);
+    cursor: pointer;
+  }
+  .mcopy input {
+    margin-top: 2px;
+    accent-color: var(--danger);
+  }
+  .merr {
+    margin: 4px 10px 0;
+    font-size: 11.5px;
+    color: var(--danger);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .menu {
+      animation: none;
+    }
+  }
+</style>
